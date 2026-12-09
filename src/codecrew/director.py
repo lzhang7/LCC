@@ -33,6 +33,10 @@ from .schemas import (
     parse_json_object,
 )
 
+# ResourceBlockedError is defined below STRICTER_RETRY_SUFFIX; re-exported for the orchestrator.
+__all__ = ["DirectorLoop", "LoopBudget", "ResourceBlockedError", "lessons_block_for",
+           "DIRECTOR_SYSTEM_PROMPT", "STRICTER_RETRY_SUFFIX"]
+
 DIRECTOR_SYSTEM_PROMPT = (
     "You are the director of a local coding agent crew. You decide what happens next, one action at a time.\n"
     "Answer with EXACTLY one JSON object and nothing else — no preamble, no markdown fences.\n"
@@ -55,6 +59,14 @@ STRICTER_RETRY_SUFFIX = (
     "\n\nYour previous response was not a single valid JSON object matching the action schema. "
     "Respond again with EXACTLY one JSON object, no other text."
 )
+
+
+class ResourceBlockedError(RuntimeError):
+    """Raised by the executor when resource admission control blocks a dispatch.
+
+    Distinct from parse errors: retrying cannot help, so the director loop blocks the task
+    immediately with failure_kind='resource' instead of burning retries/budget.
+    """
 
 
 @dataclass
@@ -137,6 +149,8 @@ class DirectorLoop:
         user = self._director_prompt()
         try:
             return self._validated_action(system, user)
+        except ResourceBlockedError:
+            raise  # resource admission control: never retry, never log as a parse error
         except Exception as exc:  # noqa: BLE001 — any failure (schema, transport) gets one honest retry
             self._record_parse_error(f"{type(exc).__name__}: {exc}")
             return self._validated_action(system, user + STRICTER_RETRY_SUFFIX)  # raises SchemaError → loop counts it
@@ -176,6 +190,11 @@ class DirectorLoop:
             try:
                 action = self._next_action()
                 consecutive_parse_errors = 0
+            except ResourceBlockedError as exc:
+                # resource admission control said no — retrying cannot help; block immediately, honestly
+                self.blocked_reason = f"resource gate blocked dispatch: {exc}"
+                self._log_stage("resource", "blocked", self.blocked_reason)
+                return self._outcome(status="blocked", failure_kind="resource")
             except Exception as exc:  # noqa: BLE001 — schema errors, transport errors, missing client:
                 # all of these are honest failures; the loop blocks after 3 in a row, never fabricates
                 consecutive_parse_errors += 1
@@ -208,6 +227,11 @@ class DirectorLoop:
             # execute read-only tools and delegations through the injected executor
             try:
                 observation = self._execute_action(action)
+            except ResourceBlockedError as exc:
+                # resource gate said no inside a worker dispatch too — block immediately, honestly
+                self.blocked_reason = f"resource gate blocked dispatch: {exc}"
+                self._log_stage("resource", "blocked", self.blocked_reason)
+                return self._outcome(status="blocked", failure_kind="resource")
             except Exception as exc:
                 observation = {"error": f"{type(exc).__name__}: {exc}"}
             observation = {"action": action.action, **observation}

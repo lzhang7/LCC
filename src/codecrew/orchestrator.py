@@ -26,7 +26,7 @@ from . import resource as resource_mod
 from . import tools as tool_layer
 from . import worktree as wt
 from .config import AppConfig, ConfigError
-from .director import DirectorLoop, lessons_block_for
+from .director import DirectorLoop, ResourceBlockedError, lessons_block_for
 from .schemas import SchemaError, DirectorAction, WorkerResult, ReviewVerdict
 
 
@@ -160,13 +160,15 @@ class Orchestrator:
             _append(self.transcript_dir / f"{task_id}.jsonl", "resource_decision",
                     f"admission for {model}: {'allowed' if decision.allowed else 'BLOCKED'}", decision.to_dict())
             if not decision.allowed:
-                raise OrchestratorError(f"resource gate blocked dispatch: {'; '.join(decision.reasons)}")
+                # ResourceBlockedError (not OrchestratorError): the director loop blocks the task
+                # immediately with failure_kind='resource' instead of burning retries.
+                raise ResourceBlockedError(f"{'; '.join(decision.reasons)}")
             return self._call_model(model, system, user)
 
         loop = DirectorLoop(
             self.config,
             call_model=call_model,
-            execute_action=lambda action: self._execute(action, worktree, task_id),
+            execute_action=lambda action: self._execute(action, worktree, task_id, call_model),
             db_path=str(self.db_path),
             transcript_path=str(transcript_path),
             task_id=task_id,
@@ -181,7 +183,7 @@ class Orchestrator:
 
         if outcome["status"] == "done":
             # grounding lint on claimed files — mechanical, always (CodeHost Phase 3)
-            lint = tool_layer and _grounding(worktree, outcome.get("files_changed", []))
+            lint = _grounding(worktree, outcome.get("files_changed", []))
             _append(transcript_path, "grounding_lint",
                     f"checked {lint['checked']} claimed file(s), {len(lint['missing'])} missing", lint)
             if lint["missing"]:
@@ -211,8 +213,13 @@ class Orchestrator:
 
     # ---------------------------------------------------------------- action executor
 
-    def _execute(self, action: DirectorAction, worktree: Path, task_id: str) -> dict:
-        """Execute one validated director action against the worktree. Returns an observation dict."""
+    def _execute(self, action: DirectorAction, worktree: Path, task_id: str,
+                   call_model=None) -> dict:
+        """Execute one validated director action against the worktree. Returns an observation dict.
+
+        `call_model` is the resource-gated callable for this task — every model dispatch
+        (director or worker) goes through admission control, never around it.
+        """
         repo = str(worktree)
         if action.action == "read_file":
             try:
@@ -235,23 +242,27 @@ class Orchestrator:
             except tool_layer.ToolError as exc:
                 return {"ok": False, "error": str(exc)}
         if action.action in ("delegate", "fan_out"):
-            return self._run_delegations(action.delegations, worktree, task_id)
+            return self._run_delegations(action.delegations, worktree, task_id, call_model)
         return {"ok": False, "error": f"unknown action {action.action!r}"}
 
-    def _run_delegations(self, delegations: list, worktree: Path, task_id: str) -> dict:
+    def _run_delegations(self, delegations: list, worktree: Path, task_id: str, call_model=None) -> dict:
         """Run delegations; same-model fan-out goes parallel (ThreadPoolExecutor), else sequential."""
-        if self._call_model is None:
+        cm = call_model if call_model is not None else self._call_model
+        if cm is None:
             raise OrchestratorError("no model client configured — refusing to fabricate output")
         results: list[dict] = []
         if len(delegations) > 1:
             with ThreadPoolExecutor(max_workers=min(len(delegations), self.max_fan_out)) as pool:
-                futs = [pool.submit(self._run_one_delegation, d, worktree, task_id) for d in delegations]
+                futs = [pool.submit(self._run_one_delegation, d, worktree, task_id, cm) for d in delegations]
                 results = [f.result() for f in futs]
         else:
-            results = [self._run_one_delegation(delegations[0], worktree, task_id)]
+            results = [self._run_one_delegation(delegations[0], worktree, task_id, cm)]
         return {"ok": all(r.get("ok", False) for r in results), "results": results}
 
-    def _run_one_delegation(self, delegation, worktree: Path, task_id: str) -> dict:
+    def _run_one_delegation(self, delegation, worktree: Path, task_id: str, call_model=None) -> dict:
+        cm = call_model if call_model is not None else self._call_model
+        if cm is None:
+            raise OrchestratorError("no model client configured — refusing to fabricate output")
         role_cfg = self.config.role(delegation.role)
         system = _worker_system_prompt(delegation.role)
         user = (
@@ -262,12 +273,14 @@ class Orchestrator:
               '{"files_changed": ["..."], "summary": "...", "notes": "..."}'
         )
         try:
-            content, tokens = self._call_model(role_cfg.model, system, user)
+            content, tokens = cm(role_cfg.model, system, user)
             self.record_budget(tokens, 0.0)
             result = WorkerResult.from_dict(_extract_json(content), role=delegation.role)
             _append(self.transcript_dir / f"{task_id}.jsonl", "model_call",
                     f"{delegation.role} ({role_cfg.model}) summary: {result.summary[:300]}", result.to_dict())
             return {"ok": True, "role": delegation.role, **result.to_dict()}
+        except ResourceBlockedError:
+            raise  # resource admission control: propagate, never swallow as a worker failure
         except Exception as exc:
             _append(self.transcript_dir / f"{task_id}.jsonl", "parse_error",
                     f"{delegation.role} failed: {exc}", {})

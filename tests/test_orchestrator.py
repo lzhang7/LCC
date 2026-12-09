@@ -132,6 +132,19 @@ class TestOrchestrator(unittest.TestCase):
         self.assertEqual(outcome.status, "blocked")
         self.assertEqual(outcome.failure_kind, "escalated")
 
+    def test_resource_gate_block_propagates_as_resource_failure(self):
+        def deny_gate(model, ctx):
+            return AdmissionDecision(allowed=False, reasons=["swap pressure detected"])
+
+        fake = FakeModel(['{"action": "list_dir", "path": "."}'] * 5)
+        orch = Orchestrator(make_config(), self.db_path, self.transcripts,
+                            call_model=fake, resource_gate=deny_gate)
+        task = orch.submit("anything", str(self.repo))
+        outcome = orch.run_task(task.id if hasattr(task, "id") else task["id"])
+        self.assertEqual(outcome.status, "blocked")
+        self.assertEqual(outcome.failure_kind, "resource")
+        self.assertIn("swap pressure", outcome.detail)
+
     def test_no_client_refuses_to_fabricate(self):
         orch = Orchestrator(make_config(), self.db_path, self.transcripts, call_model=None, resource_gate=allow_all_gate)
         task = orch.submit("needs a model", str(self.repo))

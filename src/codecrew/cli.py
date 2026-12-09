@@ -62,6 +62,42 @@ def cmd_run(args) -> int:
     return 0 if outcome.status == "complete" else 4
 
 
+def cmd_smoke(args) -> int:
+    """Live smoke: one director call against LM Studio + full action-schema validation.
+
+    This is the Phase 2 exit-criterion check from the development plan: a real model call
+    through the real client, parsed into a real DirectorAction. No worktree, no workers,
+    no extra memory needed (the director model is already resident).
+    """
+    from .client import LMStudioClient
+    from .director import DIRECTOR_SYSTEM_PROMPT
+    from .schemas import DirectorAction, SchemaError, parse_json_object
+    config = load_config(args.config)
+    client = LMStudioClient(base_url=args.base_url, timeout=args.timeout)
+    role = config.role("director")
+    user = (
+        f"Task goal: {args.goal}\n\n"
+        "Repo context:\n(smoke test — no repo listing provided)\n\n"
+        "Choose your next action. Respond with exactly one JSON object."
+    )
+    try:
+        content, tokens = client.chat_with_usage(role.model, DIRECTOR_SYSTEM_PROMPT, user, max_tokens=role.max_tokens)
+    except ClientError as exc:
+        print(f"smoke FAILED: LM Studio call error: {exc}", file=sys.stderr)
+        return 3
+    print(f"director call OK ({role.model}): {tokens} tokens used")
+    try:
+        action = DirectorAction.from_dict(parse_json_object(content))
+    except SchemaError as exc:
+        print(f"smoke FAILED: action did not validate: {exc}", file=sys.stderr)
+        print(f"raw output (first 500 chars): {content[:500]}", file=sys.stderr)
+        return 4
+    print(f"action validated: {action.action}")
+    if action.action == "escalate":
+        print(f"director escalated: {action.reason}")
+    return 0
+
+
 def cmd_serve(args) -> int:
     import uvicorn
     from .orchestrator import Orchestrator
@@ -235,6 +271,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--port", type=int, default=8765)
     s.set_defaults(fn=cmd_serve)
+
+    sm = sub.add_parser("smoke", help="live smoke: one director call + schema validation")
+    sm.add_argument("--goal", default="reply with a single done action summarizing the smoke test")
+    sm.set_defaults(fn=cmd_smoke)
 
     e = sub.add_parser("event", help="drop a trigger event")
     e.add_argument("--kind", required=True, choices=["git_hook", "file_watch", "sweep", "manual"])

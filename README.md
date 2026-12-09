@@ -112,7 +112,15 @@ CodeCrewAgent/
 
 ## Status
 
-Phase 0–1 complete offline: 54 unit tests passing; resource guardrail live-verified against
-real memory pressure. Live end-to-end director run against LM Studio is the next milestone —
-and per the lessons of all four prior projects, **the live run is the exit criterion, not a
-deferred milestone**.
+**Phase 0–2 (partial) — live-verified 2026-12-08:**
+- 54 unit tests passing offline.
+- Resource admission control live-verified: correctly blocked a worker-model dispatch under
+  real swap pressure (2.2 GB used) with the numbers attached, per the zero-swap guardrail.
+- Live director smoke test passed (`codecrew smoke`): a real Qwen4 call through the real
+  client produced a schema-validated action — and the director chose `escalate` with an
+  honest reason rather than fabricating a `done` claim without repo context.
+
+Next: full end-to-end task run on a real repo (needs worker-model headroom — see
+`scripts/shrink-director-context.sh`), then triggers wired to a watched repo (Phase 3).
+Per the lessons of all four prior projects, **live runs are phase exit criteria, not deferred
+milestones**.
