@@ -15,19 +15,19 @@ roles:
   implementer:
     model: zai-org/glm-4.7-flash
     context_length: 32768
-    max_tokens: 6000             # glm-4.7-flash burns budget on reasoning (AutoDnD finding)
+    max_tokens: 16000            # live E2E #2: 6000 truncated file-content JSON mid-stream; workers now carry contents, so output must fit
   test_writer:
     model: zai-org/glm-4.7-flash
     context_length: 32768
-    max_tokens: 10000
+    max_tokens: 16000
   reviewer:
     model: qwen3-vl-32b-thinking-abliterated-v1-i1   # different family from implementer
     context_length: 65536
-    max_tokens: 4000
+    max_tokens: 8000             # live E2E #2: reviewer burned 18k reasoning tokens → empty content at 4000; raised headroom
   fixer:
     model: zai-org/glm-4.7-flash
     context_length: 32768
-    max_tokens: 6000
+    max_tokens: 16000
 
 resource:
   hard_memory_ceiling_gb: 120    # of 128 GB physical — never load past this
@@ -47,7 +47,7 @@ budgets:
   daily_token_budget: 2000000     # global governor across all tasks (UTC day)
   daily_wall_clock_seconds: 21600 # 6 h
   max_task_wall_clock_seconds: 1800
-  max_loops_per_task: 12
+  max_loops_per_task: 16         # live E2E #2 exhausted 12 while mid-fix-loop with real progress; 16 gives headroom
 
 tiers:
   default_tier: suggest           # observe | suggest | act_on_branch | act_and_merge
