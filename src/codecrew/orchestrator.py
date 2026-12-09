@@ -271,15 +271,17 @@ class Orchestrator:
             f"Instruction: {delegation.instruction}\n"
             + (f"Context:\n{delegation.context[:12000]}\n" if delegation.context else "")
             + "\nRespond with exactly one JSON object: "
-              '{"files_changed": ["..."], "summary": "...", "notes": "..."}'
+              '{"files": {"relative/path": "<full file content>"}, "summary": "...", "notes": "..."}'
         )
         try:
             content, tokens = cm(role_cfg.model, system, user)
             self.record_budget(tokens, 0.0)
             result = WorkerResult.from_dict(_extract_json(content), role=delegation.role)
+            written = _persist_worker_files(worktree, result)
             _append(self.transcript_dir / f"{task_id}.jsonl", "model_call",
-                    f"{delegation.role} ({role_cfg.model}) summary: {result.summary[:300]}", result.to_dict())
-            return {"ok": True, "role": delegation.role, **result.to_dict()}
+                    f"{delegation.role} ({role_cfg.model}) wrote {len(written)} file(s): {result.summary[:300]}",
+                    {**result.to_dict(), "written": written})
+            return {"ok": True, "role": delegation.role, "files_changed": written, "summary": result.summary, "notes": result.notes}
         except ResourceBlockedError:
             raise  # resource admission control: propagate, never swallow as a worker failure
         except Exception as exc:
@@ -301,6 +303,24 @@ class Orchestrator:
 def _worker_system_prompt(role: str) -> str:
     from .agents import get_role
     return get_role(role).system_prompt
+
+
+def _persist_worker_files(worktree: Path, result) -> list[str]:
+    """Write worker-emitted file contents into the task worktree. Returns the relative paths written.
+
+    Safety: absolute paths and '..' traversal are rejected — workers may only touch the worktree.
+    A rejected path fails the whole delegation loudly rather than writing outside the sandbox.
+    """
+    written: list[str] = []
+    for rel, content in sorted(result.files.items()):
+        candidate = (rel or "").strip()
+        if not candidate or candidate.startswith("/") or ".." in Path(candidate).parts:
+            raise ValueError(f"worker produced unsafe file path {rel!r} — refusing to write outside the worktree")
+        dest = worktree / candidate
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(content, encoding="utf-8")
+        written.append(candidate)
+    return written
 
 
 def _extract_json(text: str) -> dict:

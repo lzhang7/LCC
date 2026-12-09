@@ -175,8 +175,8 @@ class TestOrchestrator(unittest.TestCase):
             '{"action": "fan_out", "delegations": ['
             '{"role": "implementer", "instruction": "a"},'
             '{"role": "test_writer", "instruction": "b"}]}',
-            '{"files_changed": [], "summary": "impl done"}',
-            '{"files_changed": [], "summary": "tests done"}',
+            '{"files": {}, "summary": "impl done"}',
+            '{"files": {}, "summary": "tests done"}',
             '{"action": "done", "summary": "finished", "files_changed": [], "risks": []}',
         ])
         orch = self._orch(fake)
@@ -186,6 +186,33 @@ class TestOrchestrator(unittest.TestCase):
         # both worker models were called
         models_called = {c[0] for c in fake.calls}
         self.assertIn("work-model", models_called)
+
+    def test_worker_files_are_persisted_into_worktree(self):
+        # the live E2E failure mode: workers claimed files that never landed on disk.
+        # now workers carry contents and the orchestrator persists them.
+        fake = FakeModel([
+            '{"action": "delegate", "role": "implementer", "instruction": "create hello.txt"}',
+            '{"files": {"hello.txt": "hello world\\n"}, "summary": "wrote hello.txt"}',
+            '{"action": "done", "summary": "finished", "files_changed": ["hello.txt"], "risks": []}',
+        ])
+        orch = self._orch(fake)
+        task = orch.submit("write hello", str(self.repo))
+        outcome = orch.run_task(task["id"])
+        self.assertEqual(outcome.status, "complete")
+        # find the worktree the orchestrator used and verify the file is real
+        found = list(self.repo.parent.rglob("hello.txt"))
+        self.assertTrue(found, "worker-emitted file was not persisted anywhere")
+        self.assertEqual(found[0].read_text(encoding="utf-8"), "hello world\n")
+
+    def test_unsafe_worker_path_is_rejected(self):
+        from codecrew.orchestrator import _persist_worker_files
+        from codecrew.schemas import WorkerResult
+        wr = WorkerResult(role="implementer", files={"../escape.txt": "x"}, summary="s")
+        with self.assertRaises(ValueError):
+            _persist_worker_files(Path(tempfile.mkdtemp()), wr)
+        wr2 = WorkerResult(role="implementer", files={"/etc/escape.txt": "x"}, summary="s")
+        with self.assertRaises(ValueError):
+            _persist_worker_files(Path(tempfile.mkdtemp()), wr2)
 
 
 class TestTriggers(unittest.TestCase):

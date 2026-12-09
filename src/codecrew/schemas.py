@@ -42,6 +42,20 @@ def _str_list(value: Any, where: str, *, allow_empty: bool = True) -> list[str]:
     return out
 
 
+def _str_dict(value: Any, where: str) -> dict[str, str]:
+    """Validate a {path: content} mapping. Keys must be non-empty strings; values must be strings."""
+    if not isinstance(value, dict):
+        raise SchemaError(f"{where} must be an object mapping path -> content, got {type(value).__name__}")
+    out: dict[str, str] = {}
+    for k, v in value.items():
+        if not isinstance(k, str) or not k.strip():
+            raise SchemaError(f"{where} keys must be non-empty strings, got {k!r}")
+        if not isinstance(v, str):
+            raise SchemaError(f"{where}[{k!r}] must be a string (file content), got {type(v).__name__}")
+        out[k.strip()] = v
+    return out
+
+
 @dataclass(frozen=True)
 class Delegation:
     """One focused job for one worker role."""
@@ -147,8 +161,15 @@ class DirectorAction:
 
 @dataclass(frozen=True)
 class WorkerResult:
-    """Structured result every worker must produce: files_changed, summary, notes."""
+    """Structured result every file-producing worker must emit.
+
+    The live E2E run (2026-12-08) proved workers cannot *claim* files — they must
+    carry contents: `files` maps relative path -> full file content, and the
+    orchestrator writes them into the task worktree. files_changed is then derived
+    from what was actually written (grounded, not claimed).
+    """
     role: str = ""
+    files: dict[str, str] = field(default_factory=dict)
     files_changed: list[str] = field(default_factory=list)
     summary: str = ""
     notes: str = ""
@@ -163,9 +184,11 @@ class WorkerResult:
         notes = data.get("notes", "")
         if not isinstance(notes, str):
             raise SchemaError(f"worker result notes must be a string, got {type(notes).__name__}")
+        files = _str_dict(data.get("files", {}), "worker result files")
         return cls(
             role=role,
-            files_changed=_str_list(data.get("files_changed", []), "worker result files_changed"),
+            files=files,
+            files_changed=sorted(files.keys()) or _str_list(data.get("files_changed", []), "worker result files_changed"),
             summary=summary.strip(),
             notes=notes.strip(),
         )

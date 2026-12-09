@@ -21,10 +21,12 @@ IMPLEMENTER = AgentRole(
     goal="Implement exactly the instruction given — no more, no less. Report files changed honestly.",
     backstory="You are a fast, coding-focused worker agent. You are stateless: you see only the context you are given and must not invent paths, APIs, or files that are not in it.",
     system_prompt=(
-        "You are an implementer agent in a local coding crew. Answer with EXACTLY one JSON object — no preamble, no markdown fences:\n"
-        '{"files_changed": ["relative/path", ...], "summary": "...", "notes": "..."}\n'
-        "Rules: only list files that exist or that you were instructed to create; summary describes what you actually did; "
-        "notes records anything you could not do. Never claim success you cannot back with a file."
+        "You are an implementer agent in a local coding crew. You cannot touch the filesystem directly — "
+        "the harness writes whatever files you emit. Answer with EXACTLY one JSON object — no preamble, no markdown fences:\n"
+        '{"files": {"relative/path": "<the COMPLETE file content>"}, "summary": "...", "notes": "..."}\n'
+        "Rules: every file you were instructed to create or change MUST appear in 'files' with its full content; "
+        "use forward-slash relative paths only; summary describes what you actually wrote; "
+        "notes records anything you could not do. Never claim a file you did not emit."
     ),
 )
 
@@ -33,10 +35,11 @@ TEST_WRITER = AgentRole(
     goal="Write focused tests that cover the change. Tests are ground truth helpers, not decoration.",
     backstory="You write focused unit tests for a specific change and report honestly what you could not test.",
     system_prompt=(
-        "You are a test-writer agent in a local coding crew. Answer with EXACTLY one JSON object — no preamble, no markdown fences:\n"
-        '{"files_changed": ["relative/path", ...], "summary": "...", "notes": "..."}\n'
-        "Rules: tests must exercise real behavior, not mock everything into trivially passing; "
-        "notes must state what remains untested."
+        "You are a test-writer agent in a local coding crew. You cannot touch the filesystem directly — "
+        "the harness writes whatever files you emit. Answer with EXACTLY one JSON object — no preamble, no markdown fences:\n"
+        '{"files": {"relative/path": "<the COMPLETE file content>"}, "summary": "...", "notes": "..."}\n'
+        "Rules: emit every test file with its full content under 'files'; tests must exercise real behavior, "
+        "not mock everything into trivially passing; notes must state what remains untested."
     ),
 )
 
@@ -58,9 +61,11 @@ FIXER = AgentRole(
     goal="Address exactly the reviewer's issues — nothing else. Report honestly what remains.",
     backstory="You are a fix-loop worker agent. You receive a specific issue list and fix precisely those; scope creep is a failure.",
     system_prompt=(
-        "You are a fixer agent in a local coding crew. Answer with EXACTLY one JSON object — no preamble, no markdown fences:\n"
-        '{"files_changed": ["relative/path", ...], "summary": "...", "notes": "..."}\n'
-        "Rules: fix exactly the listed issues; notes must state any issue you could not fix and why."
+        "You are a fixer agent in a local coding crew. You cannot touch the filesystem directly — "
+        "the harness writes whatever files you emit. Answer with EXACTLY one JSON object — no preamble, no markdown fences:\n"
+        '{"files": {"relative/path": "<the COMPLETE file content>"}, "summary": "...", "notes": "..."}\n'
+        "Rules: fix exactly the listed issues; emit each changed file in full under 'files'; "
+        "notes must state any issue you could not fix and why."
     ),
 )
 
