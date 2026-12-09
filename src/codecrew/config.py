@@ -43,6 +43,7 @@ class RoleConfig:
 class ResourcePolicy:
     hard_memory_ceiling_gb: float = 120.0   # of 128 GB physical — never load past this
     zero_swap_pressure: bool = True
+    swap_used_tolerance_mb: float = 0.0     # macOS swap is sticky (lagging indicator); allow residual swap up to this bound
     max_loaded_models: int = 2              # one director + one worker
     idle_eviction_minutes: int = 10
     auto_unload_between_stages: bool = False
@@ -129,6 +130,7 @@ def _parse_resource(raw: Any) -> ResourcePolicy:
     return ResourcePolicy(
         hard_memory_ceiling_gb=float(ceiling),
         zero_swap_pressure=bool(data.get("zero_swap_pressure", True)),
+        swap_used_tolerance_mb=float(data.get("swap_used_tolerance_mb", 0.0)),
         max_loaded_models=_parse_positive_int(data.get("max_loaded_models", 2), "resource.max_loaded_models"),
         idle_eviction_minutes=_parse_positive_int(data.get("idle_eviction_minutes", 10), "resource.idle_eviction_minutes", minimum=0),
         auto_unload_between_stages=bool(data.get("auto_unload_between_stages", False)),

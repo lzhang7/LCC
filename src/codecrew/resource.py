@@ -238,6 +238,7 @@ def check_admission(
     ceiling_gb: float = 120.0,
     max_loaded: int = 2,
     kv_bytes_per_token: int = DEFAULT_KV_BYTES_PER_TOKEN,
+    swap_tolerance_mb: float = SWAP_TOLERANCE_MB,
 ) -> AdmissionDecision:
     """Decide whether a stage may dispatch. Pure function — no I/O, fully testable.
 
@@ -269,8 +270,9 @@ def check_admission(
         reasons.append(f"estimated resident memory {footprint / 1e9:.1f} GB exceeds hard ceiling {ceiling_gb:.0f} GB")
 
     swap_used = snapshot.swap_used_mb if snapshot else 0.0
-    if snapshot is not None and swap_used > SWAP_TOLERANCE_MB:
-        reasons.append(f"swap pressure detected ({swap_used:.2f} MB used) — zero-swap guardrail requires no swap use")
+    tolerance = max(swap_tolerance_mb, SWAP_TOLERANCE_MB)
+    if snapshot is not None and swap_used > tolerance:
+        reasons.append(f"swap pressure detected ({swap_used:.2f} MB used) — guardrail tolerance is {tolerance:.0f} MB")
 
     if loaded_count > max_loaded:
         reasons.append(f"would load {loaded_count} models simultaneously, cap is {max_loaded} (one director + one worker)")

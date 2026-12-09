@@ -103,6 +103,7 @@ class Orchestrator:
             ceiling_gb=self.config.resource.hard_memory_ceiling_gb,
             max_loaded=self.config.resource.max_loaded_models,
             kv_bytes_per_token=self.config.resource.kv_bytes_per_token,
+            swap_tolerance_mb=self.config.resource.swap_used_tolerance_mb,
         )
 
     # ---------------------------------------------------------------- task lifecycle

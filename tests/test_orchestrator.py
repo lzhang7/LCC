@@ -17,6 +17,7 @@ from codecrew.triggers import TriggerEvent, emit_event_file, ingest_events, inst
 from codecrew.digest import build_digest
 from codecrew.bakeoff import run_bakeoff, classify_response
 from codecrew.resource import AdmissionDecision
+from codecrew import resource as resource_mod
 
 
 def make_config(daily_token_budget=1_000_000) -> AppConfig:
@@ -131,6 +132,23 @@ class TestOrchestrator(unittest.TestCase):
         outcome = orch.run_task(task["id"])
         self.assertEqual(outcome.status, "blocked")
         self.assertEqual(outcome.failure_kind, "escalated")
+
+    def test_swap_tolerance_allows_residual_swap(self):
+        # macOS swap is a lagging indicator; a configured tolerance must not block dispatch
+        snap = resource_mod.MemorySnapshot(swap_used_mb=2048.0)
+        decision = resource_mod.check_admission(
+            snapshot=snap, resident_models=[], requested_model="m", context_length=4096,
+            swap_tolerance_mb=4096.0,
+        )
+        self.assertTrue(decision.allowed)
+        # but swap beyond tolerance still blocks, honestly
+        snap2 = resource_mod.MemorySnapshot(swap_used_mb=8192.0)
+        decision2 = resource_mod.check_admission(
+            snapshot=snap2, resident_models=[], requested_model="m", context_length=4096,
+            swap_tolerance_mb=4096.0,
+        )
+        self.assertFalse(decision2.allowed)
+        self.assertIn("swap", decision2.reasons[0])
 
     def test_resource_gate_block_propagates_as_resource_failure(self):
         def deny_gate(model, ctx):
