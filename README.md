@@ -105,6 +105,8 @@ CodeCrewAgent/
 ├── web/static/            # inbox UI (no build step)
 ├── config/models.yaml     # role → model, resource policy, budgets, default tier
 ├── launchd/               # always-on service template
+├── scripts/               # operational helpers (e.g. shrink-director-context.sh)
+├── prompts/               # bakeoff prompt corpus
 └── docs/development-plan.md
 ```
 
