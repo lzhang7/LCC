@@ -1,0 +1,116 @@
+# CodeCrewAgent
+
+An independent coding agent crew: a large reasoning **director** model that plans and *dynamically
+delegates* to smaller worker models over local LM Studio — with an inbox-first UI, autonomy tiers,
+triggers, a morning digest, and a learning layer. Built on the lessons of four prior attempts
+(CodeHost, AutoWriter/dual-model-writing-workspace, CoAuthor, AutoDnD); see
+[docs/development-plan.md](docs/development-plan.md) for what was carried over and what changed.
+
+**The core difference from CodeHost:** CodeHost froze control flow into a fixed DAG
+(intake → plan → implement → test → review → fix). Here the director *decides* control flow:
+each loop iteration it emits exactly one JSON action (`delegate`, `fan_out`, `run_tests`,
+`read_file`, `list_dir`, `done`, `escalate`), the harness validates it against strict schemas,
+executes it, and feeds the result back. The director proposes; the harness disposes.
+
+## Quickstart
+
+```bash
+# offline tests (no LM Studio needed) — 54 tests
+PYTHONPATH=src python3 -m unittest discover -s tests -v
+
+# run one task against the director loop (needs LM Studio at 127.0.0.1:1234)
+PYTHONPATH=src python3 -m codecrew.cli run "add a docstring to hello.py" --repo /path/to/repo
+
+# inbox UI on 127.0.0.1:8765
+PYTHONPATH=src python3 -m codecrew.cli serve --port 8765
+
+# measure model reliability before trusting a swap (the AutoDnD lesson, automated)
+PYTHONPATH=src python3 -m codecrew.cli bakeoff --models "zai-org/glm-4.7-flash,qwen/qwen4-35b-a3b" --prompts prompts.tsv
+
+# morning digest (run via launchd/cron)
+PYTHONPATH=src python3 -m codecrew.cli digest
+
+# trigger events: git hooks, file-watch, scheduled sweeps
+PYTHONPATH=src python3 -m codecrew.cli install-hooks --repo /path/to/repo
+PYTHONPATH=src python3 -m codecrew.cli sweep --repo /path/to/repo --emit
+PYTHONPATH=src python3 -m codecrew.cli ingest --auto-run
+```
+
+## The human-facing UI: an inbox, not a chat
+
+The control surface is a local single-page app (FastAPI + vanilla JS, no build step) organized
+around three views:
+
+1. **Inbox/Triage** — the home screen. Task queue, pending approvals, trigger events, and
+   learning recommendations in one place. The human's job is triage and adjudication,
+   not conversation. Target: clear it in two minutes a day.
+2. **Task view** — timeline of transcript events per task (SSE-streamed live), stages, verdicts.
+3. **Fleet view** — memory headroom gauge, per-role success rates, lessons, repo autonomy tiers.
+
+Approval gates are first-class DB objects (`approvals` table), never an off-by-default toggle:
+every gate type has an autonomy tier you tune **per repo**, and trust is earned gradually.
+
+## Autonomy tiers (per repo)
+
+| Tier | What the crew may do unprompted |
+|---|---|
+| `observe` | watch and log events only; never create tasks |
+| `suggest` *(default)* | draft candidate tasks into the inbox for human approval |
+| `act_on_branch` | run tasks autonomously in a per-task git worktree; human reviews/merges |
+| `act_and_merge` | additionally merge a passing branch locally (never push) |
+
+Set with `codecrew tiers --repo <path> --tier <tier>` or the Fleet view.
+
+## Always-on autonomy without a resident model
+
+The **service** is always-on (launchd, `KeepAlive`); the director is **invoked, not resident**.
+Its persistent identity lives in state — task ledger, lessons, repo tiers, usage budget — and
+each invocation rebuilds fresh context from that state (the AutoDnD pattern that demonstrably
+worked). Context is ephemeral; state is durable.
+
+Three trigger classes feed the queue: human intake, event triggers (git hooks, file-watch), and
+scheduled sweeps. The **morning digest** (`data/digests/digest-<date>.md`) is the autonomy
+feature that makes unattended operation safe: the crew works overnight in worktrees; you
+adjudicate over coffee.
+
+## Guarantees (enforced by the harness, never trusted from a model)
+
+- Every model output is schema-validated; unparseable output becomes an explicit `parse_error`
+  transcript entry — never a fabricated success (AutoDnD pattern).
+- Tests run by the harness itself — a green test result is ground truth, not an agent's claim.
+- Grounding lint: every claimed file must exist in the worktree; missing claims block the task.
+- Hard budgets: per-task loops/wall-clock/tokens and a daily token+wall-clock governor across
+  all tasks. Exhaustion blocks honestly with the numbers attached.
+- Resource admission control before every dispatch: hard memory ceiling + zero-swap guardrail.
+  Live-verified 2026-12-08: correctly blocked a worker dispatch under 2.2 GB swap pressure.
+- Worktree isolation per task; nothing touches the main branch; nothing is ever pushed.
+- The learning layer is always on within configured bounds; model-assignment changes are
+  *proposed* as pending recommendations, never applied silently.
+
+## Layout
+
+```
+CodeCrewAgent/
+├── src/codecrew/          # the package
+│   ├── director.py        # the action loop (the core difference from CodeHost)
+│   ├── orchestrator.py    # queue, budgets, resource gate, worktree lifecycle, tiers
+│   ├── schemas.py         # strict action/verdict/result schemas + JSON extraction
+│   ├── triggers.py        # git hooks, event-file ingestion, repo sweeps
+│   ├── digest.py          # morning digest
+│   ├── bakeoff.py         # model reliability harness
+│   ├── webapp.py          # FastAPI inbox UI + SSE
+│   ├── cli.py             # headless entry point
+│   └── config.py db.py client.py learning.py resource.py tools.py worktree.py
+│       grounding.py transcript.py agents.py preflight.py   # carried from CodeHost
+├── web/static/            # inbox UI (no build step)
+├── config/models.yaml     # role → model, resource policy, budgets, default tier
+├── launchd/               # always-on service template
+└── docs/development-plan.md
+```
+
+## Status
+
+Phase 0–1 complete offline: 54 unit tests passing; resource guardrail live-verified against
+real memory pressure. Live end-to-end director run against LM Studio is the next milestone —
+and per the lessons of all four prior projects, **the live run is the exit criterion, not a
+deferred milestone**.

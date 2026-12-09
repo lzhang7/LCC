@@ -1,0 +1,52 @@
+# CodeCrewAgent — role → model assignment + resource policy + learning bounds + budgets + autonomy tiers.
+# Model assignments are config, not code: swap freely; the orchestrator does not care which model fills each slot.
+#
+# Selection rationale (from AutoDnD/CodeHost findings, re-verify with `codecrew bakeoff` after any swap):
+# - glm-4.7-flash was the ONLY model that produced grounded output in AutoDnD fresh sessions;
+#   it burns reasoning budget, so worker max_tokens are set high (CodeHost finding).
+# - reviewer is a different model family from the implementer so review is not self-grading.
+# - director is the large reasoning model — it decides control flow; workers are stateless.
+
+roles:
+  director:
+    model: qwen/qwen4-35b-a3b
+    context_length: 131072        # keep the director's context bounded (memory guardrail)
+    max_tokens: 4000
+  implementer:
+    model: zai-org/glm-4.7-flash
+    context_length: 32768
+    max_tokens: 6000             # glm-4.7-flash burns budget on reasoning (AutoDnD finding)
+  test_writer:
+    model: zai-org/glm-4.7-flash
+    context_length: 32768
+    max_tokens: 10000
+  reviewer:
+    model: qwen3-vl-32b-thinking-abliterated-v1-i1   # different family from implementer
+    context_length: 65536
+    max_tokens: 4000
+  fixer:
+    model: zai-org/glm-4.7-flash
+    context_length: 32768
+    max_tokens: 6000
+
+resource:
+  hard_memory_ceiling_gb: 120    # of 128 GB physical — never load past this
+  zero_swap_pressure: true
+  max_loaded_models: 2            # one director + one worker
+  idle_eviction_minutes: 10
+  auto_unload_between_stages: false
+  kv_bytes_per_token: 16384       # rough KV-cache proxy — never precise truth
+
+learning:
+  enabled: true                   # always on — tighten bounds, don't disable
+  min_pass_rate_threshold: 0.50
+  max_fix_iterations: 3
+
+budgets:
+  daily_token_budget: 2000000     # global governor across all tasks (UTC day)
+  daily_wall_clock_seconds: 21600 # 6 h
+  max_task_wall_clock_seconds: 1800
+  max_loops_per_task: 12
+
+tiers:
+  default_tier: suggest           # observe | suggest | act_on_branch | act_and_merge

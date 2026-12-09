@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.local.codecrewagent</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/env</string>
+        <string>python3</string>
+        <string>-m</string>
+        <string>codecrew.cli</string>
+        <string>serve</string>
+        <string>--host</string>
+        <string>127.0.0.1</string>
+        <string>--port</string>
+        <string>8765</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>/Users/leonzhang/Documents/AI_Projects/CodeCrewAgent</string>
+    <key>PythonPath</key>
+    <string>/Users/leonzhang/Documents/AI_Projects/CodeCrewAgent/src</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PYTHONPATH</key>
+        <string>/Users/leonzhang/Documents/AI_Projects/CodeCrewAgent/src</string>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/Users/leonzhang/Documents/AI_Projects/CodeCrewAgent/data/launchd-stdout.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/leonzhang/Documents/AI_Projects/CodeCrewAgent/data/launchd-stderr.log</string>
+</dict>
+</plist>

@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CodeCrewAgent — Inbox</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <h1>CodeCrewAgent</h1>
+  <nav>
+    <button class="tab active" data-view="inbox">Inbox</button>
+    <button class="tab" data-view="task">Task</button>
+    <button class="tab" data-view="fleet">Fleet</button>
+  </nav>
+  <div id="lmstatus" class="pill" title="LM Studio reachability">…</div>
+</header>
+
+<main>
+  <!-- ============ INBOX / TRIAGE ============ -->
+  <section id="view-inbox" class="view active">
+    <div class="columns">
+      <div class="col">
+        <h2>Tasks <span class="count" id="tasks-count"></span></h2>
+        <form id="intake-form">
+          <input id="intake-goal" placeholder="Goal (e.g. add unit tests for the parser)" required>
+          <input id="intake-repo" placeholder="Repo path (e.g. ~/Documents/AI_Projects/CoAuthor)" required>
+          <input id="intake-constraints" placeholder="Constraints (optional)">
+          <button type="submit">Submit task</button>
+          <div id="intake-result" class="result"></div>
+        </form>
+        <ul id="task-list" class="cards"></ul>
+      </div>
+      <div class="col">
+        <h2>Approvals <span class="count" id="approvals-count"></span></h2>
+        <ul id="approval-list" class="cards"></ul>
+        <h2>Trigger events <span class="count" id="events-count"></span></h2>
+        <ul id="event-list" class="cards"></ul>
+      </div>
+      <div class="col">
+        <h2>Recommendations <span class="count" id="recs-count"></span></h2>
+        <ul id="rec-list" class="cards"></ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ TASK VIEW ============ -->
+  <section id="view-task" class="view">
+    <div class="task-header">
+      <input id="task-id-input" placeholder="task id">
+      <button id="task-load">Load</button>
+      <span id="task-status" class="pill"></span>
+    </div>
+    <div id="task-meta" class="meta"></div>
+    <h2>Timeline</h2>
+    <ul id="timeline" class="timeline"></ul>
+  </section>
+
+  <!-- ============ FLEET ============ -->
+  <section id="view-fleet" class="view">
+    <div class="columns">
+      <div class="col">
+        <h2>Memory headroom</h2>
+        <div id="memory-gauge" class="gauge"></div>
+        <h2>Usage today</h2>
+        <div id="usage-today" class="meta"></div>
+      </div>
+      <div class="col">
+        <h2>Per-role success (directional)</h2>
+        <div id="role-rates" class="meta"></div>
+        <h2>Repo autonomy tiers</h2>
+        <div id="tiers" class="meta"></div>
+      </div>
+      <div class="col">
+        <h2>Recent lessons</h2>
+        <ul id="lessons" class="cards"></ul>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

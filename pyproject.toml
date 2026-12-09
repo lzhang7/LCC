@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "codecrewagent"
+version = "0.1.0"
+description = "CodeCrewAgent — director-driven coding agent crew over local LM Studio models"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["PyYAML>=6.0", "fastapi>=0.100", "uvicorn>=0.20"]
+
+[project.scripts]
+codecrew = "codecrew.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
