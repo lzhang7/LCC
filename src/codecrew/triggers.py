@@ -141,7 +141,8 @@ def ingest_events(event_dir: str | Path, handler: Callable[[TriggerEvent], None]
         try:
             handler(event)
         except Exception:
-            # handler failure must not lose the event — quarantine it for retry/manual review
+            # handler failure must not lose the event — quarantine it as *.failed for manual
+            # review (requeue by moving the file back to *.json)
             path.replace(path.with_suffix(".failed"))
             continue
         path.unlink(missing_ok=True)

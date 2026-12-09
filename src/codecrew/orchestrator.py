@@ -95,6 +95,12 @@ class Orchestrator:
                 ceiling_gb=self.config.resource.hard_memory_ceiling_gb,
             )
         resident = [m for m in models if m.is_loaded]
+        # check_admission's contract: resident_models must also include the requested model when it
+        # is not yet loaded, so its catalog size + KV estimate count toward the ceiling. Without this
+        # the gate undercounts exactly when a new model would be loaded (the riskiest moment).
+        target = next((m for m in models if m.key == model), None)
+        if target is not None and not target.is_loaded:
+            resident.append(resource_mod.ModelInfo(key=model, size_bytes=target.size_bytes, loaded_instances=[]))
         return resource_mod.check_admission(
             snapshot=snapshot,
             resident_models=resident,
@@ -128,8 +134,20 @@ class Orchestrator:
 
     def run_task(self, task_id: str) -> TaskOutcome:
         """Run one task through the director loop. Serializes per task; budgets recorded after."""
-        task = codecrew_db.get_task(self.db_path, task_id)
+        codecrew_db.get_task(self.db_path, task_id)  # raises DatabaseError if unknown
         codecrew_db.update_task_status(self.db_path, task_id, "running")
+        try:
+            return self._run_task_inner(task_id)
+        except Exception:
+            # unexpected failure — never leave a task stuck in "running" forever (always-on safety)
+            try:
+                codecrew_db.update_task_status(self.db_path, task_id, "failed")
+            except Exception:
+                pass  # bookkeeping failure must not mask the original error
+            raise
+
+    def _run_task_inner(self, task_id: str) -> TaskOutcome:
+        task = codecrew_db.get_task(self.db_path, task_id)
         repo = Path(task["repo_path"])
         transcript_path = self.transcript_dir / f"{task_id}.jsonl"
         started = time.monotonic()
@@ -308,7 +326,8 @@ def _worker_system_prompt(role: str) -> str:
 def _persist_worker_files(worktree: Path, result) -> list[str]:
     """Write worker-emitted file contents into the task worktree. Returns the relative paths written.
 
-    Safety: absolute paths and '..' traversal are rejected — workers may only touch the worktree.
+    Safety: absolute paths, '..' traversal, symlink escapes, and '.git' pointer files are rejected —
+    workers may only touch real files inside the worktree. A per-file size cap mirrors tools.write_file.
     A rejected path fails the whole delegation loudly rather than writing outside the sandbox.
     """
     written: list[str] = []
@@ -316,7 +335,16 @@ def _persist_worker_files(worktree: Path, result) -> list[str]:
         candidate = (rel or "").strip()
         if not candidate or candidate.startswith("/") or ".." in Path(candidate).parts:
             raise ValueError(f"worker produced unsafe file path {rel!r} — refusing to write outside the worktree")
-        dest = worktree / candidate
+        if ".git" in Path(candidate).parts:
+            raise ValueError(f"worker produced path {rel!r} touching .git — refusing to corrupt the worktree's git wiring")
+        data = content.encode("utf-8")
+        if len(data) > tool_layer.MAX_WRITE_BYTES:
+            raise ValueError(f"worker file {rel!r} too large ({len(data)} bytes > {tool_layer.MAX_WRITE_BYTES} cap)")
+        try:
+            # resolve_in_repo resolves symlinks and rejects anything escaping the worktree root
+            dest = tool_layer.resolve_in_repo(worktree, candidate)
+        except tool_layer.ToolError as exc:
+            raise ValueError(f"worker produced unsafe file path {rel!r} — refusing to write outside the worktree") from exc
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(content, encoding="utf-8")
         written.append(candidate)

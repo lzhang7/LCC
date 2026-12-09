@@ -119,7 +119,7 @@ class DirectorLoop:
         self.budget = LoopBudget(
             max_loops=config.budgets.max_loops_per_task,
             max_wall_clock_seconds=config.budgets.max_task_wall_clock_seconds,
-            max_tokens=config.budgets.daily_token_budget,
+            max_tokens=config.budgets.max_task_token_budget,
         )
         self.history: list[dict] = []  # observations fed back to the director
         self.result: dict | None = None

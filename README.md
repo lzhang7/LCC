@@ -15,7 +15,7 @@ executes it, and feeds the result back. The director proposes; the harness dispo
 ## Quickstart
 
 ```bash
-# offline tests (no LM Studio needed) — 54 tests
+# offline tests (no LM Studio needed) — 65 tests
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 
 # run one task against the director loop (needs LM Studio at 127.0.0.1:1234)

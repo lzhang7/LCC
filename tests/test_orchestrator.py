@@ -163,6 +163,23 @@ class TestOrchestrator(unittest.TestCase):
         self.assertEqual(outcome.failure_kind, "resource")
         self.assertIn("swap pressure", outcome.detail)
 
+    def test_unexpected_failure_marks_task_failed_not_running(self):
+        # always-on safety: an unexpected exception mid-run must not leave the task 'running' forever
+        from codecrew import worktree as wt_mod
+        orch = self._orch(FakeModel([]))
+        task = orch.submit("anything", str(self.repo))
+        orig = wt_mod.create_worktree
+        def boom(*a, **k):
+            raise RuntimeError("unexpected")
+        wt_mod.create_worktree = boom
+        try:
+            with self.assertRaises(RuntimeError):
+                orch.run_task(task["id"])
+        finally:
+            wt_mod.create_worktree = orig
+        final = codecrew_db.get_task(self.db_path, task["id"])
+        self.assertEqual(final["status"], "failed")
+
     def test_no_client_refuses_to_fabricate(self):
         orch = Orchestrator(make_config(), self.db_path, self.transcripts, call_model=None, resource_gate=allow_all_gate)
         task = orch.submit("needs a model", str(self.repo))
@@ -213,6 +230,62 @@ class TestOrchestrator(unittest.TestCase):
         wr2 = WorkerResult(role="implementer", files={"/etc/escape.txt": "x"}, summary="s")
         with self.assertRaises(ValueError):
             _persist_worker_files(Path(tempfile.mkdtemp()), wr2)
+
+    def test_worker_symlink_escape_is_rejected(self):
+        # a symlink inside the repo must not let a worker write outside the worktree
+        from codecrew.orchestrator import _persist_worker_files
+        from codecrew.schemas import WorkerResult
+        wt = Path(tempfile.mkdtemp())
+        outside = Path(tempfile.mkdtemp())
+        (wt / "evil").symlink_to(outside, target_is_directory=True)
+        wr = WorkerResult(role="implementer", files={"evil/pwned.txt": "x"}, summary="s")
+        with self.assertRaises(ValueError):
+            _persist_worker_files(wt, wr)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_worker_git_pointer_and_oversize_rejected(self):
+        from codecrew.orchestrator import _persist_worker_files
+        from codecrew.schemas import WorkerResult
+        from codecrew import tools as tool_layer
+        wt = Path(tempfile.mkdtemp())
+        # .git is a file in a linked worktree — overwriting it would corrupt git wiring
+        wr = WorkerResult(role="implementer", files={".git": "x"}, summary="s")
+        with self.assertRaises(ValueError):
+            _persist_worker_files(wt, wr)
+        # per-file size cap mirrors tools.write_file
+        wr2 = WorkerResult(role="implementer", files={"big.txt": "x" * (tool_layer.MAX_WRITE_BYTES + 1)}, summary="s")
+        with self.assertRaises(ValueError):
+            _persist_worker_files(wt, wr2)
+
+    def test_resource_gate_counts_unloaded_requested_model(self):
+        # a dispatch for a not-yet-loaded model must count its catalog size + KV toward the
+        # ceiling — otherwise the gate undercounts exactly when a new model would load
+        snap = resource_mod.MemorySnapshot(swap_used_mb=0.0, physical_bytes=128_000_000_000)
+        catalog = [
+            resource_mod.ModelInfo(key="dir-model", size_bytes=30_000_000_000,
+                                  loaded_instances=[resource_mod.LoadedInstance(id="i1", context_length=131072)]),
+            resource_mod.ModelInfo(key="worker-model", size_bytes=20_000_000_000, loaded_instances=[]),
+        ]
+        cfg = make_config()
+        object.__setattr__(cfg, "resource", ResourcePolicy(hard_memory_ceiling_gb=40.0))
+        orch = Orchestrator(cfg, self.db_path, self.transcripts, call_model=FakeModel([]),
+                            resource_gate=allow_all_gate)
+        orig_collect, orig_fetch = resource_mod.collect_memory, resource_mod.fetch_models
+        resource_mod.collect_memory = lambda: snap
+        resource_mod.fetch_models = lambda *a, **k: catalog
+        try:
+            decision = orch._default_resource_gate("worker-model", 32768)
+        finally:
+            resource_mod.collect_memory, resource_mod.fetch_models = orig_collect, orig_fetch
+        # 30 GB loaded + 20 GB newly-loaded + KV for both must be visible in the estimate
+        self.assertGreater(decision.footprint_gb, 50.0)
+        self.assertFalse(decision.allowed)  # ceiling is 40 GB — the gate must now block honestly
+
+    def test_learning_scores_cover_actual_failure_kinds(self):
+        from codecrew.learning import task_score, TASK_SCORES
+        for kind in ("budget", "escalated", "grounding", "resource", "planner", "worktree"):
+            self.assertIn(kind, TASK_SCORES)
+        self.assertEqual(task_score("blocked", "grounding"), -0.5)
 
 
 class TestTriggers(unittest.TestCase):
@@ -440,6 +513,16 @@ class TestWebapp(unittest.TestCase):
         r = self.client.get("/api/fleet")
         self.assertEqual(r.status_code, 200)
         self.assertIn("lmstudio", r.json())
+
+    def test_transcript_negative_offset_is_clamped(self):
+        task = codecrew_db.create_task(self.db_path, "g", str(self.repo))
+        from codecrew.transcript import TranscriptEntry, append
+        append(self.transcripts / f"{task['id']}.jsonl",
+               TranscriptEntry(type="report", content="done", task_id=task["id"]))
+        r = self.client.get(f"/api/tasks/{task['id']}/transcript", params={"offset": -5})
+        self.assertEqual(r.status_code, 200)
+        # clamped to 0 → the single entry is returned, not sliced from the end
+        self.assertEqual(len(r.json()["entries"]), 1)
 
 
 if __name__ == "__main__":

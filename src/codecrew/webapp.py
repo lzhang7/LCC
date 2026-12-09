@@ -120,6 +120,7 @@ def create_app(config: AppConfig, db_path: str | Path, transcript_dir: str | Pat
 
     @app.get("/api/tasks/{task_id}/transcript")
     def task_transcript(task_id: str, offset: int = 0) -> dict:
+        offset = max(0, offset)  # negative offsets would slice from the end via Python semantics
         path = transcript_dir / f"{task_id}.jsonl"
         if not path.exists():
             raise HTTPException(status_code=404, detail=f"no transcript for task {task_id!r}")

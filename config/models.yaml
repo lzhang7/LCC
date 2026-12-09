@@ -48,6 +48,7 @@ budgets:
   daily_wall_clock_seconds: 21600 # 6 h
   max_task_wall_clock_seconds: 1800
   max_loops_per_task: 16         # live E2E #2 exhausted 12 while mid-fix-loop with real progress; 16 gives headroom
+  max_task_token_budget: 200000  # director-loop tokens per task (was conflated with the daily budget — a dead gate)
 
 tiers:
   default_tier: suggest           # observe | suggest | act_on_branch | act_and_merge

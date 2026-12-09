@@ -49,6 +49,10 @@ TASK_SCORES = {
     "planner": -0.3,
     "worktree": -0.2,
     "intake": -0.1,
+    # failure kinds the director loop / orchestrator actually emit:
+    "budget": -0.3,       # honest block: loop/wall-clock/token budget exhausted
+    "escalated": -0.3,    # honest block: director escalated to a human
+    "grounding": -0.5,    # claimed files that do not exist — a hallucination signal
 }
 
 VALID_RECOMMENDATION_KINDS = {"model_fallback", "escalate"}

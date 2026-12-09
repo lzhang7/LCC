@@ -155,6 +155,19 @@ class TestDirectorLoop(unittest.TestCase):
         self.assertEqual(outcome["status"], "blocked")
         self.assertIn("budget", outcome["blocked_reason"])
 
+    def test_per_task_token_budget_blocks(self):
+        # the per-task token gate must be its own knob — conflating it with the daily budget
+        # (2M) made it dead code: no single task could ever exhaust it
+        cfg = test_config()
+        object.__setattr__(cfg, "budgets", BudgetPolicy(max_loops_per_task=100, daily_token_budget=10_000_000,
+                                                         max_task_token_budget=250, max_task_wall_clock_seconds=600,
+                                                         daily_wall_clock_seconds=3600))
+        loop, _, db_path, tmp = self._loop(['{"action": "list_dir", "path": "."}'] * 10, cfg=cfg)
+        outcome = loop.run()
+        self.assertEqual(outcome["status"], "blocked")
+        self.assertEqual(outcome["failure_kind"], "budget")
+        self.assertIn("token budget", outcome["blocked_reason"])
+
     def test_repeated_parse_errors_block(self):
         loop, _, db_path, tmp = self._loop(["not json at all"] * 10)
         outcome = loop.run()

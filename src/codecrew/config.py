@@ -63,6 +63,7 @@ class BudgetPolicy:
     daily_wall_clock_seconds: int = 6 * 3600
     max_task_wall_clock_seconds: int = 30 * 60
     max_loops_per_task: int = 12            # director action-loop iterations per task
+    max_task_token_budget: int = 200_000   # director-loop tokens per single task (was conflated with the daily budget — a dead gate)
 
 
 @dataclass(frozen=True)
@@ -161,6 +162,7 @@ def _parse_budgets(raw: Any) -> BudgetPolicy:
         daily_wall_clock_seconds=_parse_positive_int(data.get("daily_wall_clock_seconds", 6 * 3600), "budgets.daily_wall_clock_seconds"),
         max_task_wall_clock_seconds=_parse_positive_int(data.get("max_task_wall_clock_seconds", 30 * 60), "budgets.max_task_wall_clock_seconds"),
         max_loops_per_task=_parse_positive_int(data.get("max_loops_per_task", 12), "budgets.max_loops_per_task"),
+        max_task_token_budget=_parse_positive_int(data.get("max_task_token_budget", 200_000), "budgets.max_task_token_budget"),
     )
 
 

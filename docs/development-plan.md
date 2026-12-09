@@ -71,7 +71,9 @@ digest (`digest.py`) summarizes overnight activity for coffee-time adjudication.
 
 `usage` table accumulates tokens + wall-clock per UTC day; `Orchestrator.check_budget()` blocks
 intake when the daily budget is exhausted. Per-task: `max_loops_per_task`,
-`max_task_wall_clock_seconds`. Exhaustion blocks honestly with numbers attached — never silently.
+`max_task_wall_clock_seconds`, `max_task_token_budget` (director-loop tokens per task — its
+own knob, no longer conflated with the daily budget). Exhaustion blocks honestly with numbers
+attached — never silently.
 
 ## 6. Learning layer
 
