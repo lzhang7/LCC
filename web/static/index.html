@@ -13,6 +13,7 @@
     <button class="tab active" data-view="inbox">Inbox</button>
     <button class="tab" data-view="task">Task</button>
     <button class="tab" data-view="fleet">Fleet</button>
+    <button class="tab" data-view="chat">Chat</button>
   </nav>
   <div id="lmstatus" class="pill" title="LM Studio reachability">…</div>
 </header>
@@ -75,6 +76,27 @@
       <div class="col">
         <h2>Recent lessons</h2>
         <ul id="lessons" class="cards"></ul>
+      </div>
+    </div>
+  </section>
+  <!-- ============ GLOBAL CHAT (G1) ============ -->
+  <section id="view-chat" class="view">
+    <div class="chat-layout">
+      <aside class="chat-sidebar">
+        <h2>Channels</h2>
+        <ul id="chat-channel-list" class="chat-channel-list"></ul>
+        <h2>Models</h2>
+        <div id="chat-models" class="meta"></div>
+        <div id="chat-memory" class="meta"></div>
+      </aside>
+      <div class="chat-main">
+        <div id="chat-channel-title" class="chat-title"># general</div>
+        <div id="chat-transcript" class="chat-transcript"></div>
+        <form id="chat-form" class="chat-form">
+          <input id="chat-input" placeholder="Message # general — the single loaded model replies…" required autocomplete="off">
+          <button type="submit" id="chat-send">Send</button>
+        </form>
+        <div id="chat-status" class="muted"></div>
       </div>
     </div>
   </section>

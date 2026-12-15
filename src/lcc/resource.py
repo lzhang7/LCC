@@ -143,7 +143,10 @@ class ModelInfo:
 
 def fetch_models(base_url: str = DEFAULT_BASE_URL, timeout: float = 30.0) -> list[ModelInfo]:
     """GET /api/v1/models — catalog sizes + loaded instances (the plan's source of truth)."""
-    url = f"{base_url.rstrip('/')}/api/v1/models"
+    native = base_url.rstrip("/")
+    if native.endswith("/v1"):
+        native = native[: -len("/v1")]
+    url = f"{native}/api/v1/models"
     req = urllib.request.Request(url, method="GET")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -193,6 +196,32 @@ def unload_model(base_url: str, instance_id: str, timeout: float = 30.0) -> dict
         raise ResourceError(f"cannot unload model instance {instance_id!r} from LM Studio at {url}: {exc}") from exc
     except TimeoutError as exc:
         raise ResourceError(f"timed out after {timeout}s waiting to unload model instance {instance_id!r}") from exc
+    return body if isinstance(body, dict) else {}
+
+
+def load_model(base_url: str, model_key: str, context_length: int, timeout: float = 120.0) -> dict:
+    """Load a model via LM Studio's native API — explicit loading, not lazy.
+
+    POST /api/v1/models/load with {"model": ..., "context_length": ...} (native root,
+    not the OpenAI-compat base). Raises ResourceError on any failure.
+    """
+    if not isinstance(model_key, str) or not model_key.strip():
+        raise ResourceError(f"model_key must be a non-empty string, got {model_key!r}")
+    if not isinstance(context_length, int) or isinstance(context_length, bool) or context_length < 1024:
+        raise ResourceError(f"context_length must be an int >= 1024, got {context_length!r}")
+    native = base_url.rstrip("/")
+    if native.endswith("/v1"):
+        native = native[: -len("/v1")]
+    url = f"{native}/api/v1/models/load"
+    data = json.dumps({"model": model_key.strip(), "context_length": context_length}).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = json.loads(resp.read().decode("utf-8") or "{}")
+    except (urllib.error.URLError, urllib.error.HTTPError, json.JSONDecodeError) as exc:
+        raise ResourceError(f"cannot load model {model_key!r} from LM Studio at {url}: {exc}") from exc
+    except TimeoutError as exc:
+        raise ResourceError(f"timed out after {timeout}s waiting to load model {model_key!r}") from exc
     return body if isinstance(body, dict) else {}
 
 

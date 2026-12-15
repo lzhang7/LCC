@@ -13,6 +13,7 @@ $$(".tab").forEach((btn) => {
     $(`#view-${btn.dataset.view}`).classList.add("active");
     if (btn.dataset.view === "fleet") refreshFleet();
     if (btn.dataset.view === "inbox") refreshInbox();
+    if (btn.dataset.view === "chat") refreshChat();
   });
 });
 
@@ -259,6 +260,126 @@ function connectStream() {
 
 function escapeHtml(s) {
   return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+// ---------------------------------------------------------------- global chat (G1)
+let currentChannelId = null;
+
+async function refreshChat() {
+  await Promise.all([refreshChatChannels(), refreshChatModels()]);
+}
+
+async function refreshChatChannels() {
+  try {
+    const res = await fetch("/api/channels");
+    const channels = await res.json();
+    const ul = $("#chat-channel-list");
+    ul.innerHTML = "";
+    for (const ch of channels) {
+      const li = document.createElement("li");
+      li.className = "chat-channel" + (ch.id === currentChannelId ? " active" : "");
+      li.textContent = `# ${ch.name}${ch.kind === "global" ? "" : " (" + ch.kind + ")"}`;
+      li.addEventListener("click", () => selectChannel(ch.id));
+      ul.appendChild(li);
+    }
+    if (!currentChannelId && channels.length) {
+      const global = channels.find((c) => c.kind === "global") || channels[0];
+      selectChannel(global.id);
+      return;
+    }
+    if (currentChannelId) loadChatTranscript();
+  } catch (err) { console.error("chat channels failed:", err); }
+}
+
+function selectChannel(channelId) {
+  currentChannelId = channelId;
+  $$("#chat-channel-list li").forEach((li) => li.classList.remove("active"));
+  loadChatTranscript();
+  fetch("/api/channels").then((r) => r.json()).then((channels) => {
+    const i = channels.findIndex((c) => c.id === channelId);
+    const lis = $("#chat-channel-list").children;
+    if (lis[i]) lis[i].classList.add("active");
+    const title = $("#chat-channel-title");
+    const ch = channels.find((c) => c.id === channelId);
+    if (ch) title.textContent = `# ${ch.name}`;
+  });
+}
+
+async function loadChatTranscript() {
+  if (!currentChannelId) return;
+  try {
+    const res = await fetch(`/api/channels/${currentChannelId}/messages`);
+    const messages = await res.json();
+    const box = $("#chat-transcript");
+    box.innerHTML = "";
+    for (const m of messages) {
+      const row = document.createElement("div");
+      row.className = `chat-msg chat-msg-${m.kind}`;
+      const author = document.createElement("div");
+      author.className = "chat-msg-author";
+      author.textContent = m.author + (m.kind === "model" && m.token_count ? ` · ${m.token_count} tok` : "");
+      const body = document.createElement("div");
+      body.className = "chat-msg-body";
+      body.textContent = m.body;
+      row.appendChild(author);
+      row.appendChild(body);
+      box.appendChild(row);
+    }
+    box.scrollTop = box.scrollHeight;
+  } catch (err) { console.error("transcript load failed:", err); }
+}
+
+$("#chat-form")?.addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const input = $("#chat-input");
+  const body = input.value.trim();
+  if (!body || !currentChannelId) return;
+  const sendBtn = $("#chat-send");
+  const status = $("#chat-status");
+  sendBtn.disabled = true;
+  status.textContent = "waiting for the model…";
+  try {
+    const res = await fetch(`/api/channels/${currentChannelId}/messages`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ body }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      status.textContent = `blocked: ${data.detail || res.status}`;
+      status.className = "bad";
+    } else {
+      status.textContent = data.error ? `responder failed: ${data.error}` : `replied in ${data.latency_ms} ms (${data.tokens || 0} tok)`;
+      status.className = data.error ? "bad" : "ok";
+    }
+    input.value = "";
+    await loadChatTranscript();
+  } catch (err) {
+    status.textContent = `error: ${err}`;
+    status.className = "bad";
+  } finally {
+    sendBtn.disabled = false;
+  }
+});
+
+async function refreshChatModels() {
+  try {
+    const res = await fetch("/api/models");
+    const data = await res.json();
+    const box = $("#chat-models");
+    const mem = $("#chat-memory");
+    const loaded = data.loaded || [];
+    box.innerHTML = (data.models || []).map((m) =>
+      `<div class="chat-model ${m.loaded ? "loaded" : ""}"><code>${escapeHtml(m.key)}</code>${m.loaded ? " ● loaded" : ""}</div>`
+    ).join("") || `<div class="muted">${escapeHtml(data.error || "no models reported")}</div>`;
+    const memory = data.memory || {};
+    mem.innerHTML = memory.free_gb !== undefined
+      ? `free: ${memory.free_gb} GB · swap: ${memory.swap_used_mb} MB · ceiling: ${memory.ceiling_gb} GB`
+      : `<span class="muted">${escapeHtml(memory.error || "memory unavailable")}</span>`;
+  } catch (err) {
+    $("#chat-models").innerHTML = `<div class="muted">models unavailable: ${escapeHtml(String(err))}</div>`;
+    $("#chat-memory").innerHTML = "";
+  }
 }
 
 // ---------------------------------------------------------------- boot

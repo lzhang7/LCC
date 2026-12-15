@@ -780,6 +780,21 @@ def list_messages(path: str | Path, channel_id: str, after: str | None = None,
     return [_message_dict(r) for r in rows]
 
 
+def recent_messages(path: str | Path, channel_id: str, limit: int = 20) -> list[dict]:
+    """Return the most recent `limit` messages in ascending (oldest→newest) order."""
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+        raise DatabaseError(f"limit must be a positive int, got {limit!r}")
+    get_channel(path, channel_id)  # raises if the channel does not exist
+    init_db(path)
+    with _connect(path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM messages WHERE channel_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            (channel_id, limit),
+        ).fetchall()
+    rows = list(reversed(rows))
+    return [_message_dict(r) for r in rows]
+
+
 def add_participant(path: str | Path, name: str, kind: str, model_key: str | None = None,
                     color: str | None = None, persona: str | None = None,
                     role: str = "default") -> dict:
@@ -884,6 +899,15 @@ def set_model_state(path: str | Path, model_key: str, load_state: str | None = N
             (model_key, new["load_state"], new["context_budget"], new["pinned"], _now_iso()),
         )
         row = conn.execute("SELECT * FROM model_state WHERE model_key = ?", (model_key,)).fetchone()
+    return _model_state_dict(row)
+
+
+def get_model_state(path: str | Path, model_key: str) -> dict:
+    init_db(path)
+    with _connect(path) as conn:
+        row = conn.execute("SELECT * FROM model_state WHERE model_key = ?", (model_key,)).fetchone()
+    if row is None:
+        raise DatabaseError(f"model_state not found: {model_key!r}")
     return _model_state_dict(row)
 
 

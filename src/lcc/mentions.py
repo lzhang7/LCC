@@ -55,7 +55,10 @@ class ParseResult:
 
 
 def _normalize_token(raw: str) -> str:
-    return raw.strip().rstrip(".,;:!?").strip().lower()
+    # Trailing hyphens are treated as punctuation/separators (a participant name may
+    # contain hyphens, but a trailing one in the raw capture is almost always prose
+    # punctuation — e.g. "@Inkling-" at the end of a clause).
+    return raw.strip().rstrip(".,;:!?-").strip().lower()
 
 
 def parse_mentions(text: str, participants: list[dict], max_fan_out: int = 3) -> ParseResult:
@@ -66,6 +69,7 @@ def parse_mentions(text: str, participants: list[dict], max_fan_out: int = 3) ->
     - ambiguous matches are flagged, never guessed (the UI shows a disambiguation chip)
     - @-tokens that match no participant are literal text (e.g. prose mentioning @tags)
     - fan-out is capped at max_fan_out unique participants; excess is reported, not silently dropped
+    - repeated mentions of the same participant are deduplicated (first occurrence wins)
 
     `participants` is a list of dicts with a "name" key.
     """
@@ -93,8 +97,13 @@ def parse_mentions(text: str, participants: list[dict], max_fan_out: int = 3) ->
         else:
             candidates = [n for n, low in names if low.startswith(token)]
         if len(candidates) == 1:
-            result.mentions.append(ParsedMention(token=raw, name=candidates[0], start=start, end=end))
-            seen_names.add(candidates[0])
+            name = candidates[0]
+            # A participant mentioned more than once is a single fan-out target —
+            # the first occurrence wins (re-mentions stay in the visible text but
+            # must not double-dispatch the participant).
+            if name not in seen_names:
+                result.mentions.append(ParsedMention(token=raw, name=name, start=start, end=end))
+                seen_names.add(name)
         elif len(candidates) > 1:
             result.ambiguous.append(AmbiguousMention(token=raw, candidates=candidates, start=start, end=end))
         else:
@@ -206,9 +215,10 @@ def extract_mention_block(text: str, max_fan_out: int = 3) -> tuple[str, list[Me
 
     Returns (visible_text, mentions). If no block is present, returns (text, []).
     Mentions from ALL fenced blocks are merged (the fan-out cap applies to the merged
-    total), and visible text is everything outside the blocks — mid-message blocks
-    no longer silently drop trailing prose. Raises MentionError if any block is present
-    but fails schema validation — the failure is loud, never silently swallowed.
+    set of distinct recipients), and visible text is everything outside the blocks —
+    mid-message blocks no longer silently drop trailing prose. Raises MentionError if
+    any block is present but fails schema validation — the failure is loud, never
+    silently swallowed.
     """
     if not isinstance(text, str) or not text.strip():
         raise MentionError(f"text must be a non-empty string, got {text!r}")
@@ -216,10 +226,18 @@ def extract_mention_block(text: str, max_fan_out: int = 3) -> tuple[str, list[Me
     if not raws:
         return text, []
     mentions: list[Mention] = []
+    seen_recipients: set[str] = set()
     for raw in raws:
-        mentions.extend(_parse_mention_block_json(raw))
+        for m in _parse_mention_block_json(raw):
+            # Fan-out is capped on distinct recipients (§2.4); a repeated target
+            # in the merged blocks is a single fan-out target — keep the first
+            # occurrence (lowest hop) and drop the duplicate.
+            if m.to in seen_recipients:
+                continue
+            seen_recipients.add(m.to)
+            mentions.append(m)
     if len(mentions) > max_fan_out:
-        raise MentionError(f"mention fan-out {len(mentions)} exceeds cap {max_fan_out}")
+        raise MentionError(f"mention fan-out {len(mentions)} unique participants exceeds cap {max_fan_out}")
     return visible, mentions
 
 
@@ -260,14 +278,21 @@ def check_hop_budget(mention: Mention, max_hops: int) -> None:
     """Raise MentionError if the mention would exceed the chain hop budget."""
     if not isinstance(max_hops, int) or isinstance(max_hops, bool) or max_hops < 1:
         raise MentionError(f"max_hops must be a positive int, got {max_hops!r}")
+    if not isinstance(mention.hop, int) or isinstance(mention.hop, bool) or mention.hop < 1:
+        raise MentionError(f"mention hop must be a positive int, got {mention.hop!r}")
     if mention.hop > max_hops:
         raise MentionError(f"mention hop {mention.hop} exceeds max_mention_hops ({max_hops})")
 
 
 def check_fan_out(mentions: list[Mention], max_fan_out: int) -> None:
-    """Raise MentionError if the mention fan-out exceeds the cap."""
-    if len(mentions) > max_fan_out:
-        raise MentionError(f"mention fan-out {len(mentions)} exceeds cap {max_fan_out}")
+    """Raise MentionError if the mention fan-out exceeds the cap.
+
+    The cap applies to distinct recipients (§2.4): re-mentioning the same participant
+    does not count against the budget.
+    """
+    unique = {m.to for m in mentions}
+    if len(unique) > max_fan_out:
+        raise MentionError(f"mention fan-out {len(unique)} unique participants exceeds cap {max_fan_out}")
 
 
 def check_loop_breaking(history: list[tuple[str, str]], author: str, target: str,

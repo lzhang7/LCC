@@ -117,6 +117,17 @@ LCC/
 
 ## Status
 
+**Phase G1 — Global chat core (2026-12-15) — live-verified:**
+- Transcript-as-DB chat core (`src/lcc/chat.py`): user message persisted before dispatch,
+  model reply persisted as a model message, failures persisted as honest error messages.
+- Web API: `GET/POST /api/channels`, `GET/POST /api/channels/{id}/messages`, `GET /api/models`
+  (LM Studio v1 catalog + resident state + memory bar), `POST /api/models/load|unload`,
+  `GET /api/stream` (SSE tail of all channels).
+- Chat view in the UI (tab `Chat`): channel list, live transcript, composer, models sidebar.
+- 161 offline tests (incl. property/fuzz tests for the mention parser and endpoint-level
+  API tests); live two-way chat with Qwen4 through the real client verified, and a
+  server restart confirmed the transcript survives.
+
 **Phase 0–2 (partial) — live-verified 2026-12-08:**
 - 123 unit tests passing offline (65 original + 58 group-chat pivot tests).
 - Resource admission control live-verified: correctly blocked a worker-model dispatch under

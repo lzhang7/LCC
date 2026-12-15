@@ -22,6 +22,7 @@ from pydantic import BaseModel
 from . import db as lcc_db
 from . import resource as resource_mod
 from . import learning as learning_mod
+from . import chat as chat_mod
 from .config import AppConfig
 
 
@@ -43,12 +44,34 @@ class TierRequest(BaseModel):
     tier: str
 
 
+class ChannelCreateRequest(BaseModel):
+    name: str
+    kind: str = "group"
+    members: list[str] = []
+
+
+class MessageCreateRequest(BaseModel):
+    body: str
+    parent_id: str | None = None
+    model: str | None = None
+
+
+class ModelLoadRequest(BaseModel):
+    model: str
+    context_length: int = 32768
+
+
+class ModelUnloadRequest(BaseModel):
+    instance_id: str
+
+
 def create_app(config: AppConfig, db_path: str | Path, transcript_dir: str | Path,
                static_dir: str | Path | None = None, orchestrator: Any = None) -> FastAPI:
     app = FastAPI(title="LCC")
     db_path = Path(db_path)
     transcript_dir = Path(transcript_dir)
     lcc_db.init_db(db_path)
+    lcc_db.ensure_global_channel(db_path)  # the everyone-is-in-here chat exists by default
     transcript_dir.mkdir(parents=True, exist_ok=True)
 
     # ---------------------------------------------------------------- inbox
@@ -182,6 +205,176 @@ def create_app(config: AppConfig, db_path: str | Path, transcript_dir: str | Pat
         from .preflight import check_lmstudio
         status = check_lmstudio()
         return {"ok": True, "lmstudio": status}
+
+    # ---------------------------------------------------------------- global chat (G1)
+
+    def _chat_model(req_model: str | None) -> str:
+        """Default responder: the single loaded model, else the config director model."""
+        if req_model:
+            return req_model
+        try:
+            loaded = [m.key for m in resource_mod.fetch_models(_base_url()) if m.is_loaded]
+            if len(loaded) == 1:
+                return loaded[0]
+        except Exception:
+            pass
+        try:
+            return config.role("director").model
+        except Exception:
+            return "qwen/qwen4-35b-a3b"
+
+    def _base_url() -> str:
+        # Native LM Studio root (strip the OpenAI-compat /v1 suffix) — used for the
+        # /api/v1 endpoints, which live on the native root.
+        native = getattr(config, "base_url", None) or "http://127.0.0.1:1234"
+        native = native.rstrip("/")
+        if native.endswith("/v1"):
+            native = native[: -len("/v1")]
+        return native
+
+    def _default_max_tokens(model_key: str) -> int:
+        try:
+            return config.role_for_model(model_key).max_tokens
+        except Exception:
+            return 4000
+
+    @app.get("/api/channels")
+    def list_channels() -> list[dict]:
+        return lcc_db.list_channels(db_path)
+
+    @app.post("/api/channels")
+    def create_channel(req: ChannelCreateRequest) -> dict:
+        try:
+            return lcc_db.create_channel(db_path, name=req.name, kind=req.kind, members=req.members)
+        except lcc_db.DatabaseError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/channels/{channel_id}")
+    def get_channel(channel_id: str) -> dict:
+        try:
+            return lcc_db.get_channel(db_path, channel_id)
+        except lcc_db.DatabaseError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/channels/{channel_id}/messages")
+    def list_channel_messages(channel_id: str, after: str | None = None, limit: int = 200) -> list[dict]:
+        try:
+            return lcc_db.list_messages(db_path, channel_id, after=after, limit=limit)
+        except lcc_db.DatabaseError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/channels/{channel_id}/messages")
+    def post_channel_message(channel_id: str, req: MessageCreateRequest) -> dict:
+        try:
+            channel = lcc_db.get_channel(db_path, channel_id)
+        except lcc_db.DatabaseError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        model_key = _chat_model(req.model)
+        max_tokens = _default_max_tokens(model_key)
+        try:
+            result = chat_mod.post_user_message(
+                db_path, channel_id, req.body,
+                model_key=model_key, max_tokens=max_tokens,
+            )
+        except chat_mod.ChatError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"{type(exc).__name__}: {exc}") from exc
+        return {
+            "channel": channel["id"],
+            "user_message": result.user_message,
+            "model_message": result.model_message,
+            "error": result.error,
+            "tokens": result.tokens,
+            "latency_ms": result.latency_ms,
+            "model": model_key,
+        }
+
+    @app.get("/api/models")
+    def list_models() -> dict:
+        """LM Studio v1 catalog + resident state + per-participant model_state."""
+        out: dict[str, Any] = {"models": [], "model_state": lcc_db.list_model_state(db_path), "memory": None}
+        try:
+            models = resource_mod.fetch_models(_base_url())
+            out["models"] = [
+                {
+                    "key": m.key,
+                    "size_bytes": m.size_bytes,
+                    "loaded": m.is_loaded,
+                    "instances": [{"id": i.id, "engine": i.engine, "context_length": i.context_length} for i in m.loaded_instances],
+                }
+                for m in models
+            ]
+            out["loaded"] = [m.key for m in models if m.is_loaded]
+        except Exception as exc:
+            out["models"] = []
+            out["loaded"] = []
+            out["error"] = f"cannot reach LM Studio: {exc}"
+        try:
+            snap = resource_mod.collect_memory()
+            out["memory"] = {
+                "free_gb": round(snap.pages_free_gb, 2),
+                "swap_used_mb": snap.swap_used_mb,
+                "ceiling_gb": config.resource.hard_memory_ceiling_gb,
+            }
+        except Exception as exc:
+            out["memory"] = {"error": str(exc)}
+        return out
+
+    @app.post("/api/models/load")
+    def load_model(req: ModelLoadRequest) -> dict:
+        if config.resource.hard_memory_ceiling_gb is not None:
+            try:
+                snap = resource_mod.collect_memory()
+                if snap.pages_free_gb <= 0:
+                    raise HTTPException(status_code=503, detail="no free memory — not loading")
+            except HTTPException:
+                raise
+            except Exception as exc:
+                raise HTTPException(status_code=500, detail=f"memory check failed: {exc}") from exc
+        try:
+            body = resource_mod.load_model(_base_url(), req.model, req.context_length)
+        except resource_mod.ResourceError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        try:
+            lcc_db.set_model_state(db_path, req.model, load_state="loaded", context_budget=req.context_length)
+            state = lcc_db.get_model_state(db_path, req.model)
+        except lcc_db.DatabaseError:
+            state = None
+        return {"ok": True, "load": body, "model_state": state}
+
+    @app.post("/api/models/unload")
+    def unload_model(req: ModelUnloadRequest) -> dict:
+        try:
+            body = resource_mod.unload_model(_base_url(), req.instance_id)
+        except resource_mod.ResourceError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        try:
+            lcc_db.set_model_state(db_path, req.instance_id, load_state="ejected")
+        except lcc_db.DatabaseError:
+            pass  # instance id is not always the model key; the unload already happened
+        return {"ok": True, "unload": body, "model_state": None}
+
+    @app.get("/api/stream")
+    async def stream_all_channels() -> StreamingResponse:
+        """SSE stream: poll all channels and tail new messages as they land."""
+        async def gen():
+            after: dict[str, str | None] = {}
+            while True:
+                try:
+                    for ch in lcc_db.list_channels(db_path):
+                        cid = ch["id"]
+                        since = after.get(cid)
+                        msgs = lcc_db.list_messages(db_path, cid, after=since, limit=50)
+                        if msgs:
+                            after[cid] = msgs[-1]["created_at"]
+                            for m in msgs:
+                                yield f"event: message\ndata: {json.dumps({'channel_id': cid, 'message': m})}\n\n"
+                    yield f"event: heartbeat\ndata: {json.dumps({'channels': len(lcc_db.list_channels(db_path))})}\n\n"
+                except Exception as exc:
+                    yield f"event: error\ndata: {json.dumps({'error': str(exc)})}\n\n"
+                await asyncio.sleep(1.0)
+        return StreamingResponse(gen(), media_type="text/event-stream")
 
     # ---------------------------------------------------------------- static UI
 

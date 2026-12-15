@@ -82,6 +82,13 @@ class TestParseMentions(unittest.TestCase):
         with self.assertRaises(MentionError):
             parse_mentions("   ", PARTICIPANTS)
 
+    def test_repeated_mention_dedupes(self):
+        # Regression: re-mentioning the same participant must not double-dispatch it.
+        r = parse_mentions("@Qwen @Qwen, review", PARTICIPANTS)
+        self.assertEqual([m.name for m in r.mentions], ["Qwen"])
+        r2 = parse_mentions("@Qwen @User @Qwen", PARTICIPANTS)
+        self.assertEqual([m.name for m in r2.mentions], ["Qwen", "User"])
+
 
 class TestExtractMentionBlock(unittest.TestCase):
     def test_no_block_returns_text_and_empty(self):
@@ -149,11 +156,22 @@ class TestExtractMentionBlock(unittest.TestCase):
         self.assertIn("mid", vis)
         self.assertNotIn("```", vis)
 
-    def test_merged_fan_out_cap_applies_to_total(self):
+    def test_merged_fan_out_cap_applies_to_unique_recipients(self):
         text = ("```json\n{\"mentions\": [{\"to\": \"Qwen\"}]}\n```\n"
                 "```json\n{\"mentions\": [{\"to\": \"Inkling\"}, {\"to\": \"User\"}]}\n```")
         with self.assertRaises(MentionError):
             extract_mention_block(text, max_fan_out=2)
+
+    def test_duplicate_recipient_counted_once(self):
+        # Regression: the fan-out cap applies to distinct recipients, not mention count.
+        text = "```json\n{\"mentions\": [{\"to\": \"Qwen\"}, {\"to\": \"Qwen\", \"kind\": \"question\"}]}\n```"
+        vis, ms = extract_mention_block(text, max_fan_out=2)
+        self.assertEqual([m.to for m in ms], ["Qwen"])
+
+    def test_duplicate_recipient_does_not_exceed_cap(self):
+        text = "```json\n{\"mentions\": [{\"to\": \"Qwen\"}, {\"to\": \"Qwen\"}, {\"to\": \"Inkling\"}]}\n```"
+        vis, ms = extract_mention_block(text, max_fan_out=2)
+        self.assertEqual(sorted(m.to for m in ms), ["Inkling", "Qwen"])
 
 
 class TestExtractTriageBlock(unittest.TestCase):
@@ -207,12 +225,29 @@ class TestBudgetsAndLoopBreaking(unittest.TestCase):
     def test_hop_budget_ok(self):
         check_hop_budget(Mention(to="Inkling", kind="question", hop=2), max_hops=4)
 
+    def test_hop_budget_rejects_non_positive_hop(self):
+        # Regression: hop 0 (or junk) must not slip past the hop budget.
+        with self.assertRaises(MentionError):
+            check_hop_budget(Mention(to="A", kind="question", hop=0), 3)
+        with self.assertRaises(MentionError):
+            check_hop_budget(Mention(to="A", kind="question", hop=2.5), 3)
+
     def test_hop_budget_blocked(self):
         with self.assertRaises(MentionError):
             check_hop_budget(Mention(to="Inkling", kind="question", hop=5), max_hops=4)
 
     def test_fan_out_ok(self):
         check_fan_out([Mention(to="A", kind="question")], 3)
+
+    def test_fan_out_counts_unique_recipients(self):
+        # Regression: repeated recipients must not count against the cap.
+        check_fan_out([Mention(to="A", kind="question"), Mention(to="A", kind="question"),
+                       Mention(to="B", kind="question")], 2)
+
+    def test_fan_out_blocked_unique(self):
+        with self.assertRaises(MentionError):
+            check_fan_out([Mention(to="A", kind="question"), Mention(to="A", kind="question"),
+                           Mention(to="B", kind="question"), Mention(to="C", kind="question")], 2)
 
     def test_fan_out_blocked(self):
         with self.assertRaises(MentionError):
