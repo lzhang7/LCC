@@ -1,4 +1,7 @@
-# CodeCrewAgent
+# CodeCrewAgent (repo: LCC)
+
+> **Pivot in progress (2026-12-14):** moving toward a group-chat orchestrated multi-model
+> workspace — see [docs/pivot-plan-group-chat.md](docs/pivot-plan-group-chat.md).
 
 An independent coding agent crew: a large reasoning **director** model that plans and *dynamically
 delegates* to smaller worker models over local LM Studio — with an inbox-first UI, autonomy tiers,
