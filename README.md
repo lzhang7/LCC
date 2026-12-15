@@ -19,7 +19,7 @@ executes it, and feeds the result back. The director proposes; the harness dispo
 ## Quickstart
 
 ```bash
-# offline tests (no LM Studio needed) — 123 tests
+# offline tests (no LM Studio needed) — 184 tests
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 
 # run one task against the director loop (needs LM Studio at 127.0.0.1:1234)
@@ -102,7 +102,9 @@ LCC/
 │   ├── triggers.py        # git hooks, event-file ingestion, repo sweeps
 │   ├── digest.py          # morning digest
 │   ├── bakeoff.py         # model reliability harness
-│   ├── webapp.py          # FastAPI inbox UI + SSE
+│   ├── webapp.py          # FastAPI inbox UI + chat API + SSE
+│   ├── chat.py            # G1/G2 chat core: transcript-as-DB, @mention routing, Triage
+│   ├── mentions.py        # mention parsing, decision blocks, hop budgets, loop-breaking
 │   ├── cli.py             # headless entry point
 │   └── config.py db.py client.py learning.py resource.py tools.py worktree.py
 │       grounding.py transcript.py agents.py preflight.py   # carried from CodeHost
@@ -116,6 +118,22 @@ LCC/
 ```
 
 ## Status
+
+**Phase G2 — @mentions + Triage (2026-12-15) — live-verified:**
+- Mention routing (`chat.dispatch_message`): `@Participant` tokens fan out one dispatch per
+  mentioned model participant, run concurrently, each gated by the resource admission check;
+  ambiguous or over-cap mentions produce a visible error — routing is never guessed.
+- Triage fulfill-or-handoff: unmentioned messages route to the `roles.triage` participant
+  (config-driven, seeded idempotently); its decision block is persisted as a visible
+  `triage_decision` message, handoffs dispatch the target at hop 1, invalid/missing blocks
+  fail loudly with the raw output kept for audit.
+- Resource gate in front of every dispatch: a mention to an unloaded model loads it only if
+  admission allows; otherwise a visible `budget_block` message carries the real numbers.
+- UI: `@`-autocomplete in the composer (Tab/Enter/arrows), per-message metadata footers
+  (tokens, latency, model, routing path), triage/budget styling; `GET/POST /api/participants`.
+- 184 offline tests (21 new routing tests + endpoint tests); live-verified: `@Qwen` mention
+  produced a real Qwen reply; a bare message got a visible Triage `fulfill` decision and an
+  answer; `@Flint` under real memory pressure was honestly blocked with the numbers attached.
 
 **Phase G1 — Global chat core (2026-12-15) — live-verified:**
 - Transcript-as-DB chat core (`src/lcc/chat.py`): user message persisted before dispatch,
@@ -136,7 +154,9 @@ LCC/
   client produced a schema-validated action — and the director chose `escalate` with an
   honest reason rather than fabricating a `done` claim without repo context.
 
-Next: full end-to-end task run on a real repo (needs worker-model headroom — see
-`scripts/shrink-director-context.sh`), then triggers wired to a watched repo (Phase 3).
+Next per the pivot plan: **Phase G3 — channels (1:1 dm and model↔model group chats)** with
+the channel-creation UI, per-channel `default_responder` and `mention_policy`, and
+merge-back-by-summary; then G4 (agent-to-agent mentions) and the full end-to-end task run
+(needs worker-model headroom — see `scripts/shrink-director-context.sh`).
 Per the lessons of all four prior projects, **live runs are phase exit criteria, not deferred
 milestones**.

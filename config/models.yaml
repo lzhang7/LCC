@@ -12,6 +12,12 @@ roles:
     model: qwen/qwen4-35b-a3b
     context_length: 131072        # keep the director's context bounded (memory guardrail)
     max_tokens: 4000
+  triage:
+    # G2: unmentioned messages route here (fulfill-or-handoff). Different family from the
+    # director so triage is not self-grading; swap freely after `lcc bakeoff`.
+    model: thinkingmachines/inkling-2-mini
+    context_length: 32768
+    max_tokens: 2000
   implementer:
     model: zai-org/glm-4.7-flash
     context_length: 32768

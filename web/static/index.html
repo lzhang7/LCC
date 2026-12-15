@@ -79,7 +79,7 @@
       </div>
     </div>
   </section>
-  <!-- ============ GLOBAL CHAT (G1) ============ -->
+  <!-- ============ GLOBAL CHAT (G1/G2) ============ -->
   <section id="view-chat" class="view">
     <div class="chat-layout">
       <aside class="chat-sidebar">
@@ -93,7 +93,10 @@
         <div id="chat-channel-title" class="chat-title"># general</div>
         <div id="chat-transcript" class="chat-transcript"></div>
         <form id="chat-form" class="chat-form">
-          <input id="chat-input" placeholder="Message # general — the single loaded model replies…" required autocomplete="off">
+          <div class="chat-composer">
+            <input id="chat-input" placeholder="Message # general — @mention participants, or send for Triage…" required autocomplete="off">
+            <div id="chat-mention-popup" class="mention-popup hidden"></div>
+          </div>
           <button type="submit" id="chat-send">Send</button>
         </form>
         <div id="chat-status" class="muted"></div>

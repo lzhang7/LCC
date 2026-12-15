@@ -138,4 +138,14 @@ form#intake-form input {
 .chat-form button:disabled { opacity: 0.5; cursor: wait; }
 #chat-status.ok { color: var(--ok); }
 #chat-status.bad { color: var(--bad); }
+/* G2: triage decisions, budget blocks, @-autocomplete */
+.chat-msg-triage_decision { align-self: center; background: transparent; border: 1px solid var(--accent); font-size: 12px; }
+.chat-msg-budget_block { align-self: center; background: transparent; border: 1px dashed var(--bad); font-size: 12px; }
+.chat-composer { position: relative; flex: 1; display: flex; }
+.mention-popup { position: absolute; bottom: calc(100% + 4px); left: 0; right: 0; background: var(--panel); border: 1px solid var(--accent); border-radius: 8px; max-height: 160px; overflow-y: auto; z-index: 20; }
+.mention-popup.hidden { display: none; }
+.mention-option { padding: 6px 10px; cursor: pointer; font-size: 13px; }
+.mention-option:hover, .mention-option.active { background: #262b36; }
+.mention-option .mention-name { font-weight: 600; }
+.mention-option .mention-model { color: var(--muted); font-size: 11px; margin-left: 6px; }
 @media (max-width: 900px) { .chat-layout { grid-template-columns: 1fr; height: auto; } .chat-transcript { min-height: 300px; } }

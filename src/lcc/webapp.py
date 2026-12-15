@@ -65,6 +65,15 @@ class ModelUnloadRequest(BaseModel):
     instance_id: str
 
 
+class ParticipantCreateRequest(BaseModel):
+    name: str
+    kind: str = "model"          # human | model
+    model_key: str | None = None
+    role: str = "default"        # default | triage
+    persona: str | None = None
+    color: str | None = None
+
+
 def create_app(config: AppConfig, db_path: str | Path, transcript_dir: str | Path,
                static_dir: str | Path | None = None, orchestrator: Any = None) -> FastAPI:
     app = FastAPI(title="LCC")
@@ -72,6 +81,13 @@ def create_app(config: AppConfig, db_path: str | Path, transcript_dir: str | Pat
     transcript_dir = Path(transcript_dir)
     lcc_db.init_db(db_path)
     lcc_db.ensure_global_channel(db_path)  # the everyone-is-in-here chat exists by default
+    try:
+        # Seed the Triage participant from config (roles.triage) — idempotent; the first
+        # designated triage wins and reassignment is a human decision.
+        triage_cfg = config.role("triage")
+        chat_mod.ensure_triage_participant(db_path, triage_cfg.model)
+    except Exception:
+        pass  # no triage role configured → unmentioned messages use the G1 responder path
     transcript_dir.mkdir(parents=True, exist_ok=True)
 
     # ---------------------------------------------------------------- inbox
@@ -238,6 +254,60 @@ def create_app(config: AppConfig, db_path: str | Path, transcript_dir: str | Pat
         except Exception:
             return 4000
 
+    def _default_context_length(model_key: str) -> int:
+        try:
+            return config.role_for_model(model_key).context_length
+        except Exception:
+            return 32768
+
+    def _admission_gate(model_key: str) -> dict | None:
+        """Resource-gate a dispatch target (G2).
+
+        None = cannot assess (LM Studio unreachable) — the dispatch is then attempted and
+        any failure surfaces as a visible error message. {"allowed": False, ...} = admission
+        denied; the numbers ride along in the visible budget_block message.
+        """
+        try:
+            models = resource_mod.fetch_models(_base_url())
+        except Exception:
+            return None
+        if any(m.key == model_key and m.is_loaded for m in models):
+            return {"allowed": True, "reasons": ["already loaded"]}
+        try:
+            snap = resource_mod.collect_memory()
+        except Exception:
+            return None
+        decision = resource_mod.check_admission(
+            snapshot=snap,
+            resident_models=models,
+            requested_model=model_key,
+            context_length=_default_context_length(model_key),
+            ceiling_gb=config.resource.hard_memory_ceiling_gb,
+            max_loaded=config.resource.max_loaded_models,
+            kv_bytes_per_token=config.resource.kv_bytes_per_token,
+            swap_tolerance_mb=config.resource.swap_used_tolerance_mb,
+        )
+        return decision.to_dict()
+
+    def _load_gate(model_key: str, context_length: int) -> None:
+        """Loader for gated dispatches: explicit load via the LM Studio v1 API + state record.
+
+        Idempotent: a model that is already resident is not re-loaded — LM Studio rejects
+        a redundant load call (model_load_failed), and explicit loading is only needed for
+        non-resident models.
+        """
+        try:
+            models = resource_mod.fetch_models(_base_url())
+            if any(m.key == model_key and m.is_loaded for m in models):
+                return  # already resident — nothing to load
+        except Exception:
+            pass  # cannot assess; attempt the load and let any failure surface honestly
+        resource_mod.load_model(_base_url(), model_key, context_length)
+        try:
+            lcc_db.set_model_state(db_path, model_key, load_state="loaded", context_budget=context_length)
+        except lcc_db.DatabaseError:
+            pass
+
     @app.get("/api/channels")
     def list_channels() -> list[dict]:
         return lcc_db.list_channels(db_path)
@@ -263,31 +333,65 @@ def create_app(config: AppConfig, db_path: str | Path, transcript_dir: str | Pat
         except lcc_db.DatabaseError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+    @app.get("/api/participants")
+    def list_participants() -> list[dict]:
+        return lcc_db.list_participants(db_path)
+
+    @app.post("/api/participants")
+    def upsert_participant(req: ParticipantCreateRequest) -> dict:
+        """Register or update a participant (alias/persona/role editing, pivot plan §5)."""
+        if not req.name.strip():
+            raise HTTPException(status_code=400, detail="name must be non-empty")
+        try:
+            existing = lcc_db.list_participants(db_path)
+        except lcc_db.DatabaseError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        known = next((p for p in existing if p["name"] == req.name.strip()), None)
+        try:
+            if known is None:
+                return lcc_db.add_participant(db_path, name=req.name.strip(), kind=req.kind,
+                                             model_key=req.model_key, role=req.role,
+                                             persona=req.persona, color=req.color)
+            fields = {k: v for k, v in {"model_key": req.model_key, "role": req.role,
+                                        "persona": req.persona, "color": req.color}.items()
+                      if v is not None}
+            return lcc_db.update_participant(db_path, req.name.strip(), **fields)
+        except lcc_db.DatabaseError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @app.post("/api/channels/{channel_id}/messages")
     def post_channel_message(channel_id: str, req: MessageCreateRequest) -> dict:
         try:
             channel = lcc_db.get_channel(db_path, channel_id)
         except lcc_db.DatabaseError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        model_key = _chat_model(req.model)
-        max_tokens = _default_max_tokens(model_key)
         try:
-            result = chat_mod.post_user_message(
+            # G2 routing: @-mentions fan out concurrently through the resource gate;
+            # unmentioned messages go to Triage when designated, else the G1 responder.
+            result = chat_mod.dispatch_message(
                 db_path, channel_id, req.body,
-                model_key=model_key, max_tokens=max_tokens,
+                fallback_model=_chat_model(req.model),
+                gate=_admission_gate,
+                loader=_load_gate,
             )
         except chat_mod.ChatError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"{type(exc).__name__}: {exc}") from exc
+        tokens = sum((m.get("token_count") or 0) for m in result.replies)
+        latency_ms = max(((m.get("meta") or {}).get("latency_ms") or 0) for m in result.replies) if result.replies else 0
         return {
             "channel": channel["id"],
+            "mode": result.mode,
             "user_message": result.user_message,
-            "model_message": result.model_message,
-            "error": result.error,
-            "tokens": result.tokens,
-            "latency_ms": result.latency_ms,
-            "model": model_key,
+            "replies": result.replies,
+            "errors": result.errors,
+            "blocked": result.blocked,
+            "triage_decision": result.triage_decision,
+            "model_message": result.replies[0] if result.replies else None,
+            "error": result.errors[0]["body"] if result.errors else None,
+            "tokens": tokens,
+            "latency_ms": latency_ms,
         }
 
     @app.get("/api/models")

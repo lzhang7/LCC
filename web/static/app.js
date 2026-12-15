@@ -262,11 +262,11 @@ function escapeHtml(s) {
   return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
-// ---------------------------------------------------------------- global chat (G1)
+// ---------------------------------------------------------------- global chat (G1/G2)
 let currentChannelId = null;
 
 async function refreshChat() {
-  await Promise.all([refreshChatChannels(), refreshChatModels()]);
+  await Promise.all([refreshChatChannels(), refreshChatModels(), refreshParticipants()]);
 }
 
 async function refreshChatChannels() {
@@ -317,7 +317,18 @@ async function loadChatTranscript() {
       row.className = `chat-msg chat-msg-${m.kind}`;
       const author = document.createElement("div");
       author.className = "chat-msg-author";
-      author.textContent = m.author + (m.kind === "model" && m.token_count ? ` · ${m.token_count} tok` : "");
+      // Per-message metadata footer (G2): tokens, latency, model, routing path for model replies.
+      const meta = m.meta || {};
+      const bits = [];
+      if (m.kind === "model") {
+        if (m.token_count) bits.push(`${m.token_count} tok`);
+        if (meta.latency_ms) bits.push(`${meta.latency_ms} ms`);
+        if (meta.model_key) bits.push(meta.model_key);
+        if (meta.via) bits.push(meta.via + (meta.hop ? ` hop ${meta.hop}` : ""));
+      } else if (m.kind === "triage_decision" || m.kind === "budget_block" || m.kind === "error") {
+        if (meta.latency_ms) bits.push(`${meta.latency_ms} ms`);
+      }
+      author.textContent = m.author + (bits.length ? ` · ${bits.join(" · ")}` : "");
       const body = document.createElement("div");
       body.className = "chat-msg-body";
       body.textContent = m.body;
@@ -349,8 +360,20 @@ $("#chat-form")?.addEventListener("submit", async (ev) => {
       status.textContent = `blocked: ${data.detail || res.status}`;
       status.className = "bad";
     } else {
-      status.textContent = data.error ? `responder failed: ${data.error}` : `replied in ${data.latency_ms} ms (${data.tokens || 0} tok)`;
-      status.className = data.error ? "bad" : "ok";
+      const replies = (data.replies || []).length;
+      const errs = (data.errors || []).length;
+      const blocked = (data.blocked || []).length;
+      const parts = [`${data.mode || "?"}: ${replies} repl${replies === 1 ? "y" : "ies"}`];
+      if (data.triage_decision) {
+        const d = data.triage_decision.meta || {};
+        parts.push(`triage → ${d.decision}${d.to ? ` ${d.to}` : ""}`);
+      }
+      if (blocked) parts.push(`${blocked} blocked`);
+      if (errs) parts.push(`${errs} error${errs === 1 ? "" : "s"}`);
+      if (!errs && !blocked) parts.push(`${data.latency_ms || 0} ms · ${data.tokens || 0} tok`);
+      else parts.push(String((data.errors || [])[0]?.body || "").slice(0, 160));
+      status.textContent = parts.join(" · ");
+      status.className = (errs || blocked) ? "bad" : "ok";
     }
     input.value = "";
     await loadChatTranscript();
@@ -361,6 +384,88 @@ $("#chat-form")?.addEventListener("submit", async (ev) => {
     sendBtn.disabled = false;
   }
 });
+
+// ---------------------------------------------------------------- @-mention autocomplete (G2)
+let participantNames = [];
+let mentionMatches = [];
+let mentionIndex = 0;
+
+async function refreshParticipants() {
+  try {
+    const res = await fetch("/api/participants");
+    participantNames = (await res.json()).map((p) => p.name);
+  } catch (err) { participantNames = []; }
+}
+
+function hideMentionPopup() {
+  const popup = $("#chat-mention-popup");
+  if (!popup) return;
+  popup.classList.add("hidden");
+  popup.innerHTML = "";
+  mentionMatches = [];
+  mentionIndex = 0;
+}
+
+function updateMentionPopup() {
+  const input = $("#chat-input");
+  const popup = $("#chat-mention-popup");
+  if (!input || !popup) return;
+  const caret = input.selectionStart == null ? input.value.length : input.selectionStart;
+  const upto = input.value.slice(0, caret);
+  const m = upto.match(/@([A-Za-z0-9._\-]*)$/);
+  if (!m || !participantNames.length) return hideMentionPopup();
+  const query = m[1].toLowerCase();
+  mentionMatches = participantNames.filter((n) => n.toLowerCase().startsWith(query));
+  if (!mentionMatches.length) return hideMentionPopup();
+  if (mentionIndex >= mentionMatches.length) mentionIndex = 0;
+  popup.innerHTML = "";
+  mentionMatches.forEach((name, i) => {
+    const opt = document.createElement("div");
+    opt.className = "mention-option" + (i === mentionIndex ? " active" : "");
+    const nameEl = document.createElement("span");
+    nameEl.className = "mention-name";
+    nameEl.textContent = `@${name}`;
+    opt.appendChild(nameEl);
+    opt.addEventListener("mousedown", (ev) => { ev.preventDefault(); completeMention(name); });
+    popup.appendChild(opt);
+  });
+  popup.classList.remove("hidden");
+}
+
+function completeMention(name) {
+  const input = $("#chat-input");
+  if (!input) return;
+  const caret = input.selectionStart == null ? input.value.length : input.selectionStart;
+  const start = input.value.slice(0, caret).lastIndexOf("@");
+  if (start < 0) return;
+  input.value = input.value.slice(0, start) + `@${name} ` + input.value.slice(caret);
+  const pos = start + name.length + 2;
+  input.focus();
+  input.setSelectionRange(pos, pos);
+  hideMentionPopup();
+}
+
+$("#chat-input")?.addEventListener("input", updateMentionPopup);
+$("#chat-input")?.addEventListener("keydown", (ev) => {
+  const popup = $("#chat-mention-popup");
+  const open = popup && !popup.classList.contains("hidden") && mentionMatches.length > 0;
+  if (!open) return;
+  if (ev.key === "Tab" || ev.key === "Enter") {
+    ev.preventDefault();
+    completeMention(mentionMatches[mentionIndex]);
+  } else if (ev.key === "ArrowDown") {
+    ev.preventDefault();
+    mentionIndex = (mentionIndex + 1) % mentionMatches.length;
+    updateMentionPopup();
+  } else if (ev.key === "ArrowUp") {
+    ev.preventDefault();
+    mentionIndex = (mentionIndex - 1 + mentionMatches.length) % mentionMatches.length;
+    updateMentionPopup();
+  } else if (ev.key === "Escape") {
+    hideMentionPopup();
+  }
+});
+$("#chat-input")?.addEventListener("blur", () => setTimeout(hideMentionPopup, 120));
 
 async function refreshChatModels() {
   try {

@@ -89,8 +89,11 @@ class TestChatAPI(ChatAPITestBase):
         resp = self.post(f"/api/channels/{global_id}/messages", json={"body": "hello"})
         self.assertEqual(resp.status_code, 200)
         data = resp.json()
-        self.assertEqual(data["error"], "boom")
-        self.assertEqual(data["model_message"]["kind"], "error")
+        # G2 contract: data["error"] is the visible error message body (contains the raw failure)
+        self.assertIn("boom", data["error"])
+        # G2 contract: failures surface in data["errors"]; model_message is None when no reply
+        self.assertEqual(data["model_message"], None)
+        self.assertEqual(data["errors"][0]["kind"], "error")
         msgs = lcc_db.list_messages(self.db_path, global_id)
         self.assertEqual([m["kind"] for m in msgs], ["user", "error"])
 
