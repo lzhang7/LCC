@@ -10,14 +10,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from codecrew import db as codecrew_db
-from codecrew.config import AppConfig, RoleConfig, BudgetPolicy, TierPolicy, LearningBounds, ResourcePolicy
-from codecrew.orchestrator import Orchestrator, OrchestratorError
-from codecrew.triggers import TriggerEvent, emit_event_file, ingest_events, install_git_hooks, sweep_repo, TriggerError
-from codecrew.digest import build_digest
-from codecrew.bakeoff import run_bakeoff, classify_response
-from codecrew.resource import AdmissionDecision
-from codecrew import resource as resource_mod
+from lcc import db as lcc_db
+from lcc.config import AppConfig, RoleConfig, BudgetPolicy, TierPolicy, LearningBounds, ResourcePolicy
+from lcc.orchestrator import Orchestrator, OrchestratorError
+from lcc.triggers import TriggerEvent, emit_event_file, ingest_events, install_git_hooks, sweep_repo, TriggerError
+from lcc.digest import build_digest
+from lcc.bakeoff import run_bakeoff, classify_response
+from lcc.resource import AdmissionDecision
+from lcc import resource as resource_mod
 
 
 def make_config(daily_token_budget=1_000_000) -> AppConfig:
@@ -86,17 +86,17 @@ class TestOrchestrator(unittest.TestCase):
         self.assertEqual(task["source"], "human")
 
     def test_observe_tier_blocks_intake(self):
-        codecrew_db.set_repo_tier(self.db_path, str(self.repo), "observe")
+        lcc_db.set_repo_tier(self.db_path, str(self.repo), "observe")
         orch = self._orch(FakeModel([]))
         with self.assertRaises(OrchestratorError):
             orch.submit("add a docstring", str(self.repo))
-        events = codecrew_db.list_events(self.db_path)
+        events = lcc_db.list_events(self.db_path)
         self.assertEqual(len(events), 1)
 
     def test_budget_governor_blocks(self):
         cfg = make_config(daily_token_budget=10)
         orch = self._orch(FakeModel([]), cfg)
-        codecrew_db.record_usage(self.db_path, __import__("datetime").datetime.now(__import__("datetime").timezone.utc).date().isoformat(), tokens=100)
+        lcc_db.record_usage(self.db_path, __import__("datetime").datetime.now(__import__("datetime").timezone.utc).date().isoformat(), tokens=100)
         with self.assertRaises(OrchestratorError):
             orch.submit("anything", str(self.repo))
 
@@ -110,7 +110,7 @@ class TestOrchestrator(unittest.TestCase):
         task = orch.submit("improve hello.py", str(self.repo))
         outcome = orch.run_task(task["id"])
         self.assertEqual(outcome.status, "complete")
-        final = codecrew_db.get_task(self.db_path, task["id"])
+        final = lcc_db.get_task(self.db_path, task["id"])
         self.assertEqual(final["status"], "complete")
         # transcript written
         self.assertTrue((self.transcripts / f"{task['id']}.jsonl").exists())
@@ -165,7 +165,7 @@ class TestOrchestrator(unittest.TestCase):
 
     def test_unexpected_failure_marks_task_failed_not_running(self):
         # always-on safety: an unexpected exception mid-run must not leave the task 'running' forever
-        from codecrew import worktree as wt_mod
+        from lcc import worktree as wt_mod
         orch = self._orch(FakeModel([]))
         task = orch.submit("anything", str(self.repo))
         orig = wt_mod.create_worktree
@@ -177,7 +177,7 @@ class TestOrchestrator(unittest.TestCase):
                 orch.run_task(task["id"])
         finally:
             wt_mod.create_worktree = orig
-        final = codecrew_db.get_task(self.db_path, task["id"])
+        final = lcc_db.get_task(self.db_path, task["id"])
         self.assertEqual(final["status"], "failed")
 
     def test_no_client_refuses_to_fabricate(self):
@@ -222,8 +222,8 @@ class TestOrchestrator(unittest.TestCase):
         self.assertEqual(found[0].read_text(encoding="utf-8"), "hello world\n")
 
     def test_unsafe_worker_path_is_rejected(self):
-        from codecrew.orchestrator import _persist_worker_files
-        from codecrew.schemas import WorkerResult
+        from lcc.orchestrator import _persist_worker_files
+        from lcc.schemas import WorkerResult
         wr = WorkerResult(role="implementer", files={"../escape.txt": "x"}, summary="s")
         with self.assertRaises(ValueError):
             _persist_worker_files(Path(tempfile.mkdtemp()), wr)
@@ -233,8 +233,8 @@ class TestOrchestrator(unittest.TestCase):
 
     def test_worker_symlink_escape_is_rejected(self):
         # a symlink inside the repo must not let a worker write outside the worktree
-        from codecrew.orchestrator import _persist_worker_files
-        from codecrew.schemas import WorkerResult
+        from lcc.orchestrator import _persist_worker_files
+        from lcc.schemas import WorkerResult
         wt = Path(tempfile.mkdtemp())
         outside = Path(tempfile.mkdtemp())
         (wt / "evil").symlink_to(outside, target_is_directory=True)
@@ -244,9 +244,9 @@ class TestOrchestrator(unittest.TestCase):
         self.assertEqual(list(outside.iterdir()), [])
 
     def test_worker_git_pointer_and_oversize_rejected(self):
-        from codecrew.orchestrator import _persist_worker_files
-        from codecrew.schemas import WorkerResult
-        from codecrew import tools as tool_layer
+        from lcc.orchestrator import _persist_worker_files
+        from lcc.schemas import WorkerResult
+        from lcc import tools as tool_layer
         wt = Path(tempfile.mkdtemp())
         # .git is a file in a linked worktree — overwriting it would corrupt git wiring
         wr = WorkerResult(role="implementer", files={".git": "x"}, summary="s")
@@ -282,7 +282,7 @@ class TestOrchestrator(unittest.TestCase):
         self.assertFalse(decision.allowed)  # ceiling is 40 GB — the gate must now block honestly
 
     def test_learning_scores_cover_actual_failure_kinds(self):
-        from codecrew.learning import task_score, TASK_SCORES
+        from lcc.learning import task_score, TASK_SCORES
         for kind in ("budget", "escalated", "grounding", "resource", "planner", "worktree"):
             self.assertIn(kind, TASK_SCORES)
         self.assertEqual(task_score("blocked", "grounding"), -0.5)
@@ -332,7 +332,7 @@ class TestTriggers(unittest.TestCase):
         self.assertEqual(len(paths), 2)
         for p in paths:
             content = Path(p).read_text()
-            self.assertIn("CodeCrewAgent", content)
+            self.assertIn("LCC", content)
             self.assertIn(str(repo.resolve()), content)
 
     def test_install_git_hooks_backs_up_human_hook(self):
@@ -342,7 +342,7 @@ class TestTriggers(unittest.TestCase):
         hook.parent.mkdir(parents=True, exist_ok=True)
         hook.write_text("#!/bin/sh\n# human hook\n", encoding="utf-8")
         install_git_hooks(repo, self.events_dir)
-        backup = hook.with_suffix(hook.suffix + ".codecrew-backup")
+        backup = hook.with_suffix(hook.suffix + ".lcc-backup")
         self.assertTrue(backup.exists())
         self.assertIn("human hook", backup.read_text())
 
@@ -364,10 +364,10 @@ class TestDigest(unittest.TestCase):
     def test_digest_with_data(self):
         tmp = Path(tempfile.mkdtemp())
         db_path = tmp / "crew.db"
-        codecrew_db.init_db(db_path)
-        task = codecrew_db.create_task(db_path, "a goal", str(tmp), source="test")
-        codecrew_db.add_approval(db_path, "merge", "merge branch x")
-        codecrew_db.add_lesson(db_path, "bugfix", "lesson text", 0.6)
+        lcc_db.init_db(db_path)
+        task = lcc_db.create_task(db_path, "a goal", str(tmp), source="test")
+        lcc_db.add_approval(db_path, "merge", "merge branch x")
+        lcc_db.add_lesson(db_path, "bugfix", "lesson text", 0.6)
         text = build_digest(db_path)
         self.assertIn("a goal", text)
         self.assertIn("merge branch x", text)
@@ -410,38 +410,38 @@ class TestDbExtensions(unittest.TestCase):
     def test_tiers(self):
         tmp = Path(tempfile.mkdtemp())
         db_path = tmp / "crew.db"
-        rec = codecrew_db.set_repo_tier(db_path, str(tmp), "act_on_branch")
+        rec = lcc_db.set_repo_tier(db_path, str(tmp), "act_on_branch")
         self.assertEqual(rec["tier"], "act_on_branch")
-        with self.assertRaises(codecrew_db.DatabaseError):
-            codecrew_db.set_repo_tier(db_path, str(tmp), "god_mode")
+        with self.assertRaises(lcc_db.DatabaseError):
+            lcc_db.set_repo_tier(db_path, str(tmp), "god_mode")
 
     def test_approvals_once_only(self):
         tmp = Path(tempfile.mkdtemp())
         db_path = tmp / "crew.db"
-        codecrew_db.init_db(db_path)
-        a = codecrew_db.add_approval(db_path, "plan", "approve plan?")
-        codecrew_db.decide_approval(db_path, a["id"], "approved")
-        with self.assertRaises(codecrew_db.DatabaseError):
-            codecrew_db.decide_approval(db_path, a["id"], "rejected")
+        lcc_db.init_db(db_path)
+        a = lcc_db.add_approval(db_path, "plan", "approve plan?")
+        lcc_db.decide_approval(db_path, a["id"], "approved")
+        with self.assertRaises(lcc_db.DatabaseError):
+            lcc_db.decide_approval(db_path, a["id"], "rejected")
 
     def test_usage_ledger_accumulates(self):
         tmp = Path(tempfile.mkdtemp())
         db_path = tmp / "crew.db"
-        codecrew_db.record_usage(db_path, "2026-12-08", tokens=100, wall_clock_seconds=5)
-        codecrew_db.record_usage(db_path, "2026-12-08", tokens=50, wall_clock_seconds=2)
-        u = codecrew_db.get_usage(db_path, "2026-12-08")
+        lcc_db.record_usage(db_path, "2026-12-08", tokens=100, wall_clock_seconds=5)
+        lcc_db.record_usage(db_path, "2026-12-08", tokens=50, wall_clock_seconds=2)
+        u = lcc_db.get_usage(db_path, "2026-12-08")
         self.assertEqual(u["tokens"], 150)
         self.assertEqual(u["wall_clock_seconds"], 7)
 
     def test_events_lifecycle(self):
         tmp = Path(tempfile.mkdtemp())
         db_path = tmp / "crew.db"
-        e = codecrew_db.add_event(db_path, "manual", str(tmp), {"goal": "g"})
+        e = lcc_db.add_event(db_path, "manual", str(tmp), {"goal": "g"})
         self.assertEqual(e["status"], "pending")
-        d = codecrew_db.update_event_status(db_path, e["id"], "ignored")
+        d = lcc_db.update_event_status(db_path, e["id"], "ignored")
         self.assertEqual(d["status"], "ignored")
-        with self.assertRaises(codecrew_db.DatabaseError):
-            codecrew_db.update_event_status(db_path, e["id"], "queued")
+        with self.assertRaises(lcc_db.DatabaseError):
+            lcc_db.update_event_status(db_path, e["id"], "queued")
 
 
 class _ASGIClient:
@@ -473,7 +473,7 @@ class TestWebapp(unittest.TestCase):
         self.transcripts = self.tmp / "transcripts"
         self.orch = Orchestrator(make_config(), self.db_path, self.transcripts,
                                  call_model=FakeModel([]), resource_gate=allow_all_gate)
-        from codecrew.webapp import create_app
+        from lcc.webapp import create_app
         app = create_app(make_config(), self.db_path, self.transcripts, orchestrator=self.orch)
         self.client = _ASGIClient(app)
 
@@ -498,7 +498,7 @@ class TestWebapp(unittest.TestCase):
         self.assertEqual(r2.json()["goal"], "test goal")
 
     def test_approvals_roundtrip(self):
-        a = codecrew_db.add_approval(self.db_path, "plan", "need approval")
+        a = lcc_db.add_approval(self.db_path, "plan", "need approval")
         r = self.client.post(f"/api/approvals/{a['id']}/decide", json={"status": "approved"})
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.json()["status"], "approved")
@@ -515,8 +515,8 @@ class TestWebapp(unittest.TestCase):
         self.assertIn("lmstudio", r.json())
 
     def test_transcript_negative_offset_is_clamped(self):
-        task = codecrew_db.create_task(self.db_path, "g", str(self.repo))
-        from codecrew.transcript import TranscriptEntry, append
+        task = lcc_db.create_task(self.db_path, "g", str(self.repo))
+        from lcc.transcript import TranscriptEntry, append
         append(self.transcripts / f"{task['id']}.jsonl",
                TranscriptEntry(type="report", content="done", task_id=task["id"]))
         r = self.client.get(f"/api/tasks/{task['id']}/transcript", params={"offset": -5})

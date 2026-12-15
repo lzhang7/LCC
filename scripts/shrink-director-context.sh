@@ -1,9 +1,9 @@
 #!/bin/sh
-# Shrink the director model's context so worker models have room (CodeCrewAgent memory policy).
+# Shrink the director model's context so worker models have room (LCC memory policy).
 #
 # Why this exists: the host machine runs one large reasoning model (the director) that also
 # serves the assistant session. At 1M context it holds ~70 GB RSS, leaving no headroom for
-# worker models. CodeCrewAgent's config caps the director at 131072 ctx (~27 GB) — this
+# worker models. LCC's config caps the director at 131072 ctx (~27 GB) — this
 # script applies that cap by reloading the model with the bounded context length.
 #
 # Safety: the model being reloaded may be the one serving the live session. Unloading it

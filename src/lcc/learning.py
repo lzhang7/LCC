@@ -14,7 +14,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from . import db as codecrew_db
+from . import db as lcc_db
 
 # Stage → role mapping for per-role success rates (§8 policy adaptation).
 STAGE_TO_ROLE = {
@@ -88,7 +88,7 @@ def task_score(status: str, failure_kind: str | None) -> float:
 
 def record_outcome(db_path: str | Path, task_id: str, stage: str, score: float, signals: dict | None = None) -> int:
     """Record one outcome row (§8). Raises DatabaseError on invalid input — callers decide whether to swallow."""
-    return codecrew_db.add_outcome(db_path, task_id, score, stage=stage, signals=signals or {})
+    return lcc_db.add_outcome(db_path, task_id, score, stage=stage, signals=signals or {})
 
 
 def list_outcomes(db_path: str | Path, limit: int = 20) -> list[dict]:
@@ -142,7 +142,7 @@ def maybe_write_lesson(db_path: str | Path, task_id: str, task_type: str, failur
         f"(e.g. task {ids[0]}: {failure_kind or status}). Consider smaller scope, stricter constraints, "
         "or a different worker model before retrying this class of task."
     )
-    lesson_id = codecrew_db.add_lesson(
+    lesson_id = lcc_db.add_lesson(
         db_path, task_type=task_type, lesson=lesson, confidence=0.6, source_task_id=task_id,
     )
     with contextlib.closing(sqlite3.connect(str(db_path))) as conn:
@@ -205,7 +205,7 @@ def maybe_raise_recommendations(db_path: str | Path, task_id: str, config: Any) 
         # mean score is directional; compare against threshold mapped onto [-1, 1] as (threshold - 0.5) * 2
         # so a 50% pass rate maps to ~0.0 and the comparison stays meaningful on the same scale.
         if r["mean_score"] < (threshold - 0.5) * 2:
-            rec = codecrew_db.add_recommendation(
+            rec = lcc_db.add_recommendation(
                 db_path, kind="model_fallback", role=role, source_task_id=task_id,
                 detail=f"role '{role}' mean score {r['mean_score']:.2f} over last {r['samples']} stage outcome(s) is below the configured threshold ({threshold:.0%} pass rate) — consider an alternative model from config; approval required, never applied silently",
             )
@@ -217,7 +217,7 @@ def maybe_raise_recommendations(db_path: str | Path, task_id: str, config: Any) 
     if row and row[0] in {"blocked", "failed"}:
         failures = recent_failures(db_path, row[1] or classify_task(row[2] or ""))
         if len(failures) >= MIN_LESSON_FAILURES:
-            rec = codecrew_db.add_recommendation(
+            rec = lcc_db.add_recommendation(
                 db_path, kind="escalate", role="", source_task_id=task_id,
                 detail=f"task type '{row[1]}' has {len(failures)} recent failure(s) — consider human review before retrying this class of task",
             )
@@ -235,7 +235,7 @@ def finalize_task(db_path: str | Path, task_id: str, status: str, failure_kind: 
     with contextlib.closing(sqlite3.connect(str(db_path))) as conn:
         row = conn.execute("SELECT status, task_type, goal FROM tasks WHERE id = ?", (task_id,)).fetchone()
     if row is None:
-        raise codecrew_db.DatabaseError(f"task not found: {task_id!r}")
+        raise lcc_db.DatabaseError(f"task not found: {task_id!r}")
     task_type = row[1] or classify_task(row[2] or "")
     score = task_score(status, failure_kind)
     outcome_id = record_outcome(db_path, task_id, "task", score, {

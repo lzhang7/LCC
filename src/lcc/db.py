@@ -96,6 +96,48 @@ CREATE TABLE IF NOT EXISTS usage (
     tokens INTEGER NOT NULL DEFAULT 0,
     wall_clock_seconds REAL NOT NULL DEFAULT 0
 );
+-- group-chat pivot tables (channels / messages / participants / model_state)
+CREATE TABLE IF NOT EXISTS channels (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,                           -- global | dm | group | thread
+    parent_channel_id TEXT,                       -- thread forks point at their parent
+    members TEXT NOT NULL DEFAULT '[]',           -- JSON array of participant names
+    default_responder TEXT NOT NULL DEFAULT 'triage',  -- triage | <participant name> | none
+    mention_policy TEXT NOT NULL DEFAULT 'allow',      -- allow | deny | quiet-hours
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS messages (
+    id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL REFERENCES channels(id),
+    parent_message_id TEXT,                       -- reply-to
+    author TEXT NOT NULL,                         -- participant name
+    kind TEXT NOT NULL,                            -- user | model | system | mention_request | mention_response | triage_decision | error | budget_block
+    body TEXT NOT NULL,
+    token_count INTEGER,
+    hop INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    meta_json TEXT
+);
+CREATE TABLE IF NOT EXISTS participants (
+    name TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,                           -- human | model
+    model_key TEXT,
+    color TEXT,
+    persona TEXT,
+    role TEXT NOT NULL DEFAULT 'default',         -- default | triage
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS model_state (
+    model_key TEXT PRIMARY KEY,
+    load_state TEXT NOT NULL DEFAULT 'idle',      -- loaded | idle | ejected
+    context_budget INTEGER,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_messages_channel_created ON messages(channel_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_messages_author ON messages(author);
+CREATE INDEX IF NOT EXISTS idx_channels_parent ON channels(parent_channel_id);
 """
 
 VALID_TASK_STATUSES = {"pending", "running", "complete", "failed", "blocked"}
@@ -510,3 +552,343 @@ def list_verdicts(path: str | Path, task_id: str) -> list[dict]:
             d["issues"] = []
         out.append(d)
     return out
+
+
+# ---------------------------------------------------------------- group-chat pivot tables
+
+VALID_CHANNEL_KINDS = {"global", "dm", "group", "thread"}
+VALID_MESSAGE_KINDS = {"user", "model", "system", "mention_request", "mention_response",
+                      "triage_decision", "error", "budget_block"}
+VALID_PARTICIPANT_KINDS = {"human", "model"}
+VALID_PARTICIPANT_ROLES = {"default", "triage"}
+VALID_LOAD_STATES = {"loaded", "idle", "ejected"}
+VALID_MENTION_POLICIES = {"allow", "deny", "quiet-hours"}
+
+
+def _channel_dict(row) -> dict:
+    d = dict(row)
+    try:
+        d["members"] = json.loads(d.get("members") or "[]")
+    except json.JSONDecodeError:
+        d["members"] = []
+    return d
+
+
+def _message_dict(row) -> dict:
+    d = dict(row)
+    try:
+        d["meta"] = json.loads(d.pop("meta_json") or "{}")
+    except json.JSONDecodeError:
+        d["meta"] = {}
+    return d
+
+
+def _participant_dict(row) -> dict:
+    return dict(row)
+
+
+def _model_state_dict(row) -> dict:
+    d = dict(row)
+    d["pinned"] = bool(d.get("pinned"))
+    return d
+
+
+def ensure_global_channel(path: str | Path) -> dict:
+    """Ensure the global '# general' channel exists (the everyone-is-in-here chat)."""
+    init_db(path)
+    with _connect(path) as conn:
+        row = conn.execute("SELECT * FROM channels WHERE kind = 'global'").fetchone()
+        if row is None:
+            channel_id = uuid.uuid4().hex[:12]
+            conn.execute(
+                "INSERT INTO channels (id, name, kind, parent_channel_id, members, default_responder, mention_policy, created_at)"
+                " VALUES (?, 'general', 'global', NULL, '[]', 'triage', 'allow', ?)",
+                (channel_id, _now_iso()),
+            )
+            row = conn.execute("SELECT * FROM channels WHERE id = ?", (channel_id,)).fetchone()
+    return _channel_dict(row)
+
+
+def create_channel(path: str | Path, name: str, kind: str, members: list[str] | None = None,
+                   parent_channel_id: str | None = None, default_responder: str = "triage",
+                   mention_policy: str = "allow") -> dict:
+    if not isinstance(name, str) or not name.strip():
+        raise DatabaseError(f"name must be a non-empty string, got {name!r}")
+    if kind not in VALID_CHANNEL_KINDS:
+        raise DatabaseError(f"kind must be one of {sorted(VALID_CHANNEL_KINDS)}, got {kind!r}")
+    if kind == "global":
+        raise DatabaseError("global channels are created by ensure_global_channel, not create_channel")
+    if mention_policy not in VALID_MENTION_POLICIES:
+        raise DatabaseError(f"mention_policy must be one of {sorted(VALID_MENTION_POLICIES)}, got {mention_policy!r}")
+    if parent_channel_id is not None:
+        get_channel(path, parent_channel_id)  # raises if the parent does not exist
+    members = list(members or [])
+    if not all(isinstance(m, str) and m.strip() for m in members):
+        raise DatabaseError("members must be a list of non-empty participant names")
+    if kind == "thread" and parent_channel_id is None:
+        raise DatabaseError("thread channels require a parent_channel_id")
+    init_db(path)
+    channel_id = uuid.uuid4().hex[:12]
+    with _connect(path) as conn:
+        conn.execute(
+            "INSERT INTO channels (id, name, kind, parent_channel_id, members, default_responder, mention_policy, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (channel_id, name.strip(), kind, parent_channel_id, json.dumps(members), default_responder,
+             mention_policy, _now_iso()),
+        )
+        row = conn.execute("SELECT * FROM channels WHERE id = ?", (channel_id,)).fetchone()
+    return _channel_dict(row)
+
+
+def get_channel(path: str | Path, channel_id: str) -> dict:
+    init_db(path)
+    with _connect(path) as conn:
+        row = conn.execute("SELECT * FROM channels WHERE id = ?", (channel_id,)).fetchone()
+    if row is None:
+        raise DatabaseError(f"channel not found: {channel_id!r}")
+    return _channel_dict(row)
+
+
+def list_channels(path: str | Path) -> list[dict]:
+    init_db(path)
+    with _connect(path) as conn:
+        rows = conn.execute("SELECT * FROM channels ORDER BY created_at ASC").fetchall()
+    return [_channel_dict(r) for r in rows]
+
+
+def update_channel(path: str | Path, channel_id: str, **fields) -> dict:
+    """Update a channel's mutable fields. Raises DatabaseError on unknown fields or unknown channel."""
+    init_db(path)
+    allowed = {"name", "members", "default_responder", "mention_policy"}
+    unknown = set(fields) - allowed
+    if unknown:
+        raise DatabaseError(f"unknown channel fields: {sorted(unknown)}")
+    get_channel(path, channel_id)
+    sets = []
+    values = []
+    for k, v in fields.items():
+        if k == "members":
+            if not isinstance(v, list) or not all(isinstance(m, str) and m.strip() for m in v):
+                raise DatabaseError("members must be a list of non-empty participant names")
+            v = json.dumps(v)
+        if k == "mention_policy" and v not in VALID_MENTION_POLICIES:
+            raise DatabaseError(f"mention_policy must be one of {sorted(VALID_MENTION_POLICIES)}, got {v!r}")
+        if k == "name" and (not isinstance(v, str) or not v.strip()):
+            raise DatabaseError(f"name must be a non-empty string, got {v!r}")
+        sets.append(f"{k} = ?")
+        values.append(v)
+    if not sets:
+        return get_channel(path, channel_id)
+    values.append(channel_id)
+    with _connect(path) as conn:
+        conn.execute(f"UPDATE channels SET {', '.join(sets)} WHERE id = ?", values)
+        row = conn.execute("SELECT * FROM channels WHERE id = ?", (channel_id,)).fetchone()
+    return _channel_dict(row)
+
+
+def delete_channel(path: str | Path, channel_id: str) -> None:
+    init_db(path)
+    channel = get_channel(path, channel_id)
+    if channel["kind"] == "global":
+        raise DatabaseError("the global channel cannot be deleted")
+    with _connect(path) as conn:
+        conn.execute("DELETE FROM messages WHERE channel_id = ?", (channel_id,))
+        conn.execute("DELETE FROM channels WHERE id = ?", (channel_id,))
+
+
+def fork_channel(path: str | Path, parent_channel_id: str, name: str | None = None,
+                 seed_message_id: str | None = None) -> dict:
+    """Fork a parent channel into a child thread channel.
+
+    The child channel inherits the parent's members and mention policy, and records the
+    fork provenance as a system message in the child channel (auditability).
+    """
+    parent = get_channel(path, parent_channel_id)
+    if seed_message_id is not None:
+        msg = get_message(path, seed_message_id)
+        if msg["channel_id"] != parent_channel_id:
+            raise DatabaseError(f"seed message {seed_message_id!r} is not in channel {parent_channel_id!r}")
+    child = create_channel(
+        path,
+        name=name or f"fork-{uuid.uuid4().hex[:6]}",
+        kind="thread",
+        members=list(parent["members"]),
+        parent_channel_id=parent_channel_id,
+        default_responder=parent["default_responder"],
+        mention_policy=parent["mention_policy"],
+    )
+    body = f"forked from #{parent['name']}"
+    if seed_message_id:
+        body += f" at message {seed_message_id}"
+    add_message(path, child["id"], author="system", kind="system", body=body,
+                meta={"forked_from": parent_channel_id, "seed_message_id": seed_message_id})
+    return get_channel(path, child["id"])
+
+
+def add_message(path: str | Path, channel_id: str, author: str, kind: str, body: str,
+                parent_message_id: str | None = None, token_count: int | None = None,
+                hop: int = 0, meta: dict | None = None) -> dict:
+    if kind not in VALID_MESSAGE_KINDS:
+        raise DatabaseError(f"kind must be one of {sorted(VALID_MESSAGE_KINDS)}, got {kind!r}")
+    if not isinstance(author, str) or not author.strip():
+        raise DatabaseError(f"author must be a non-empty string, got {author!r}")
+    if not isinstance(body, str) or not body.strip():
+        raise DatabaseError(f"body must be a non-empty string, got {body!r}")
+    if hop < 0:
+        raise DatabaseError(f"hop must be >= 0, got {hop!r}")
+    get_channel(path, channel_id)  # raises if the channel does not exist
+    if parent_message_id is not None:
+        parent = get_message(path, parent_message_id)
+        if parent["channel_id"] != channel_id:
+            raise DatabaseError(f"parent message {parent_message_id!r} is not in channel {channel_id!r}")
+    message_id = uuid.uuid4().hex[:12]
+    with _connect(path) as conn:
+        conn.execute(
+            "INSERT INTO messages (id, channel_id, parent_message_id, author, kind, body, token_count, hop, created_at, meta_json)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (message_id, channel_id, parent_message_id, author.strip(), kind, body, token_count,
+             int(hop), _now_iso(), json.dumps(meta or {})),
+        )
+        row = conn.execute("SELECT * FROM messages WHERE id = ?", (message_id,)).fetchone()
+    return _message_dict(row)
+
+
+def get_message(path: str | Path, message_id: str) -> dict:
+    init_db(path)
+    with _connect(path) as conn:
+        row = conn.execute("SELECT * FROM messages WHERE id = ?", (message_id,)).fetchone()
+    if row is None:
+        raise DatabaseError(f"message not found: {message_id!r}")
+    return _message_dict(row)
+
+
+def list_messages(path: str | Path, channel_id: str, after: str | None = None,
+                  limit: int = 200) -> list[dict]:
+    get_channel(path, channel_id)  # raises if the channel does not exist
+    init_db(path)
+    with _connect(path) as conn:
+        if after is not None:
+            rows = conn.execute(
+                "SELECT * FROM messages WHERE channel_id = ? AND created_at > ? ORDER BY created_at ASC LIMIT ?",
+                (channel_id, after, limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM messages WHERE channel_id = ? ORDER BY created_at ASC LIMIT ?",
+                (channel_id, limit),
+            ).fetchall()
+    return [_message_dict(r) for r in rows]
+
+
+def add_participant(path: str | Path, name: str, kind: str, model_key: str | None = None,
+                    color: str | None = None, persona: str | None = None,
+                    role: str = "default") -> dict:
+    if not isinstance(name, str) or not name.strip():
+        raise DatabaseError(f"name must be a non-empty string, got {name!r}")
+    if kind not in VALID_PARTICIPANT_KINDS:
+        raise DatabaseError(f"kind must be one of {sorted(VALID_PARTICIPANT_KINDS)}, got {kind!r}")
+    if role not in VALID_PARTICIPANT_ROLES:
+        raise DatabaseError(f"role must be one of {sorted(VALID_PARTICIPANT_ROLES)}, got {role!r}")
+    if kind == "model" and (not isinstance(model_key, str) or not model_key.strip()):
+        raise DatabaseError("model participants require a model_key")
+    if role == "triage":
+        init_db(path)
+        with _connect(path) as conn:
+            existing = conn.execute(
+                "SELECT name FROM participants WHERE role = 'triage' AND name != ?",
+                (name.strip(),),
+            ).fetchone()
+        if existing is not None:
+            raise DatabaseError(
+                f"only one triage participant is allowed; {existing['name']!r} is already triage"
+            )
+    init_db(path)
+    with _connect(path) as conn:
+        conn.execute(
+            "INSERT INTO participants (name, kind, model_key, color, persona, role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (name.strip(), kind, model_key, color, persona, role, _now_iso()),
+        )
+        row = conn.execute("SELECT * FROM participants WHERE name = ?", (name.strip(),)).fetchone()
+    return _participant_dict(row)
+
+
+def get_participant(path: str | Path, name: str) -> dict:
+    init_db(path)
+    with _connect(path) as conn:
+        row = conn.execute("SELECT * FROM participants WHERE name = ?", (name,)).fetchone()
+    if row is None:
+        raise DatabaseError(f"participant not found: {name!r}")
+    return _participant_dict(row)
+
+
+def list_participants(path: str | Path) -> list[dict]:
+    init_db(path)
+    with _connect(path) as conn:
+        rows = conn.execute("SELECT * FROM participants ORDER BY name ASC").fetchall()
+    return [_participant_dict(r) for r in rows]
+
+
+def update_participant(path: str | Path, name: str, **fields) -> dict:
+    init_db(path)
+    allowed = {"model_key", "color", "persona", "role"}
+    unknown = set(fields) - allowed
+    if unknown:
+        raise DatabaseError(f"unknown participant fields: {sorted(unknown)}")
+    get_participant(path, name)
+    if "role" in fields and fields["role"] not in VALID_PARTICIPANT_ROLES:
+        raise DatabaseError(f"role must be one of {sorted(VALID_PARTICIPANT_ROLES)}, got {fields['role']!r}")
+    if fields.get("role") == "triage":
+        with _connect(path) as conn:
+            existing = conn.execute(
+                "SELECT name FROM participants WHERE role = 'triage' AND name != ?", (name,)
+            ).fetchone()
+        if existing is not None:
+            raise DatabaseError(
+                f"only one triage participant is allowed; {existing['name']!r} is already triage"
+            )
+    sets = []
+    values = []
+    for k, v in fields.items():
+        sets.append(f"{k} = ?")
+        values.append(v)
+    if not sets:
+        return get_participant(path, name)
+    values.append(name)
+    with _connect(path) as conn:
+        conn.execute(f"UPDATE participants SET {', '.join(sets)} WHERE name = ?", values)
+        row = conn.execute("SELECT * FROM participants WHERE name = ?", (name,)).fetchone()
+    return _participant_dict(row)
+
+
+def set_model_state(path: str | Path, model_key: str, load_state: str | None = None,
+                    context_budget: int | None = None, pinned: bool | None = None) -> dict:
+    if not isinstance(model_key, str) or not model_key.strip():
+        raise DatabaseError(f"model_key must be a non-empty string, got {model_key!r}")
+    if load_state is not None and load_state not in VALID_LOAD_STATES:
+        raise DatabaseError(f"load_state must be one of {sorted(VALID_LOAD_STATES)}, got {load_state!r}")
+    if context_budget is not None and (not isinstance(context_budget, int) or context_budget <= 0):
+        raise DatabaseError(f"context_budget must be a positive int, got {context_budget!r}")
+    init_db(path)
+    with _connect(path) as conn:
+        row = conn.execute("SELECT * FROM model_state WHERE model_key = ?", (model_key,)).fetchone()
+        current = dict(row) if row else {"model_key": model_key, "load_state": "idle", "context_budget": None, "pinned": 0}
+        new = {
+            "load_state": load_state if load_state is not None else current["load_state"],
+            "context_budget": context_budget if context_budget is not None else current.get("context_budget"),
+            "pinned": (1 if pinned else 0) if pinned is not None else (1 if current.get("pinned") else 0),
+        }
+        conn.execute(
+            "INSERT INTO model_state (model_key, load_state, context_budget, pinned, updated_at) VALUES (?, ?, ?, ?, ?)"
+            " ON CONFLICT(model_key) DO UPDATE SET load_state = excluded.load_state,"
+            " context_budget = excluded.context_budget, pinned = excluded.pinned, updated_at = excluded.updated_at",
+            (model_key, new["load_state"], new["context_budget"], new["pinned"], _now_iso()),
+        )
+        row = conn.execute("SELECT * FROM model_state WHERE model_key = ?", (model_key,)).fetchone()
+    return _model_state_dict(row)
+
+
+def list_model_state(path: str | Path) -> list[dict]:
+    init_db(path)
+    with _connect(path) as conn:
+        rows = conn.execute("SELECT * FROM model_state ORDER BY model_key ASC").fetchall()
+    return [_model_state_dict(r) for r in rows]

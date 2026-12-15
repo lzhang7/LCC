@@ -1,4 +1,4 @@
-/* CodeCrewAgent inbox UI — vanilla JS, no build step.
+/* LCC inbox UI — vanilla JS, no build step.
    Three views: Inbox (triage), Task (timeline), Fleet (resources + learning). */
 
 const $ = (sel) => document.querySelector(sel);

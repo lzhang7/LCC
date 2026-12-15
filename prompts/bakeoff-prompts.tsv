@@ -1,4 +1,4 @@
-# role<TAB>prompt — one per line; '#' comments allowed. Used by `codecrew bakeoff`.
+# role<TAB>prompt — one per line; '#' comments allowed. Used by `lcc bakeoff`.
 # Each prompt is scored mechanically: empty / parse_error / schema_fail / ok + latency.
 worker	Implement a function add(a, b) that returns the sum of two integers. Respond with EXACTLY one JSON object: {"files_changed": ["relative/path", ...], "summary": "...", "notes": "..."}. List only files that exist or that you create.
 reviewer	Review this diff for hallucinated file references. Respond with EXACTLY one JSON object: {"verdict": "pass"|"needs_fixes"|"reject", "issues": ["..."], "reason": "...", "quotes": ["..."]}. pass carries no issues; needs_fixes lists at least one issue; reject carries a reason.

@@ -1,4 +1,4 @@
-"""CodeCrewAgent — a director-driven coding agent crew over local LM Studio models.
+"""LCC — a director-driven coding agent crew over local LM Studio models.
 
 The reasoning director runs a dynamic action loop (delegate / fan_out / run_tests / read /
 done / escalate) instead of a fixed pipeline. Workers are stateless fresh-context calls.

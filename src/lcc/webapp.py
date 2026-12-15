@@ -1,4 +1,4 @@
-"""Web app — the inbox-first control surface (CodeCrewAgent UI).
+"""Web app — the inbox-first control surface (LCC UI).
 
 Three views, one page, no build step (the pattern that has worked in every prior project):
 - Inbox/Triage: task queue + pending approvals + trigger events — the human's decision surface.
@@ -19,7 +19,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import db as codecrew_db
+from . import db as lcc_db
 from . import resource as resource_mod
 from . import learning as learning_mod
 from .config import AppConfig
@@ -45,10 +45,10 @@ class TierRequest(BaseModel):
 
 def create_app(config: AppConfig, db_path: str | Path, transcript_dir: str | Path,
                static_dir: str | Path | None = None, orchestrator: Any = None) -> FastAPI:
-    app = FastAPI(title="CodeCrewAgent")
+    app = FastAPI(title="LCC")
     db_path = Path(db_path)
     transcript_dir = Path(transcript_dir)
-    codecrew_db.init_db(db_path)
+    lcc_db.init_db(db_path)
     transcript_dir.mkdir(parents=True, exist_ok=True)
 
     # ---------------------------------------------------------------- inbox
@@ -57,9 +57,9 @@ def create_app(config: AppConfig, db_path: str | Path, transcript_dir: str | Pat
     def inbox() -> dict:
         """The triage surface: recent tasks, pending approvals, pending events, recommendations."""
         tasks = _list_tasks(db_path, limit=100)
-        approvals = codecrew_db.list_approvals(db_path, status="pending")
-        events = codecrew_db.list_events(db_path, status="pending")
-        recs = codecrew_db.list_recommendations(db_path, status="pending")
+        approvals = lcc_db.list_approvals(db_path, status="pending")
+        events = lcc_db.list_events(db_path, status="pending")
+        recs = lcc_db.list_recommendations(db_path, status="pending")
         return {"tasks": tasks, "approvals": approvals, "events": events, "recommendations": recs}
 
     def _list_tasks(path: Path, limit: int = 100) -> list[dict]:
@@ -104,11 +104,11 @@ def create_app(config: AppConfig, db_path: str | Path, transcript_dir: str | Pat
     @app.get("/api/tasks/{task_id}")
     def task_detail(task_id: str) -> dict:
         try:
-            task = codecrew_db.get_task(db_path, task_id)
-        except codecrew_db.DatabaseError as exc:
+            task = lcc_db.get_task(db_path, task_id)
+        except lcc_db.DatabaseError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        task["stages"] = codecrew_db.list_stages(db_path, task_id)
-        task["verdicts"] = codecrew_db.list_verdicts(db_path, task_id)
+        task["stages"] = lcc_db.list_stages(db_path, task_id)
+        task["verdicts"] = lcc_db.list_verdicts(db_path, task_id)
         task["transcript"] = _read_transcript(transcript_dir / f"{task_id}.jsonl")
         return task
 
@@ -132,19 +132,19 @@ def create_app(config: AppConfig, db_path: str | Path, transcript_dir: str | Pat
     @app.post("/api/approvals/{approval_id}/decide")
     def decide(approval_id: int, req: DecisionRequest) -> dict:
         try:
-            return codecrew_db.decide_approval(db_path, approval_id, req.status)
-        except codecrew_db.DatabaseError as exc:
+            return lcc_db.decide_approval(db_path, approval_id, req.status)
+        except lcc_db.DatabaseError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/tiers")
     def tiers() -> list[dict]:
-        return codecrew_db.list_repo_tiers(db_path)
+        return lcc_db.list_repo_tiers(db_path)
 
     @app.post("/api/tiers")
     def set_tier(req: TierRequest) -> dict:
         try:
-            return codecrew_db.set_repo_tier(db_path, req.repo_path, req.tier)
-        except codecrew_db.DatabaseError as exc:
+            return lcc_db.set_repo_tier(db_path, req.repo_path, req.tier)
+        except lcc_db.DatabaseError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # ---------------------------------------------------------------- fleet
@@ -171,8 +171,8 @@ def create_app(config: AppConfig, db_path: str | Path, transcript_dir: str | Pat
             out["memory"] = {"error": str(exc)}
         try:
             out["role_rates"] = learning_mod.role_pass_rates(db_path)
-            out["lessons"] = codecrew_db.list_lessons(db_path, limit=10)
-            out["usage_today"] = codecrew_db.get_usage(db_path, _today())
+            out["lessons"] = lcc_db.list_lessons(db_path, limit=10)
+            out["usage_today"] = lcc_db.get_usage(db_path, _today())
         except Exception as exc:
             out["learning_error"] = str(exc)
         return out
@@ -190,7 +190,7 @@ def create_app(config: AppConfig, db_path: str | Path, transcript_dir: str | Pat
         index_path = Path(static_dir) / "index.html" if static_dir else None
         if index_path and index_path.exists():
             return index_path.read_text(encoding="utf-8")
-        return "<html><body><h1>CodeCrewAgent</h1><p>static UI not found</p></body></html>"
+        return "<html><body><h1>LCC</h1><p>static UI not found</p></body></html>"
 
     if static_dir and Path(static_dir).is_dir():
         app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")

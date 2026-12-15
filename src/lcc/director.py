@@ -1,4 +1,4 @@
-"""The director action loop — CodeCrewAgent's core difference from CodeHost.
+"""The director action loop — LCC's core difference from CodeHost.
 
 CodeHost froze control flow into a fixed DAG (intake → plan → implement → test → review → fix).
 Here the director *decides* control flow: each iteration it emits exactly one JSON action
@@ -22,7 +22,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from . import db as codecrew_db
+from . import db as lcc_db
 from . import learning as learning_mod
 from .config import AppConfig
 from .schemas import (
@@ -167,7 +167,7 @@ class DirectorLoop:
             "content": message[:2000],
         }
         _append_transcript(self.transcript_path, entry)
-        codecrew_db.add_stage(self.db_path, self.task_id, "director", "failed", f"parse_error: {message[:500]}")
+        lcc_db.add_stage(self.db_path, self.task_id, "director", "failed", f"parse_error: {message[:500]}")
         if self.on_event:
             self.on_event("parse_error", {"message": message[:500]})
 
@@ -261,7 +261,7 @@ class DirectorLoop:
         })
 
     def _log_stage(self, stage: str, status: str, detail: str) -> None:
-        codecrew_db.add_stage(self.db_path, self.task_id, stage, status, detail[:2000])
+        lcc_db.add_stage(self.db_path, self.task_id, stage, status, detail[:2000])
         _append_transcript(self.transcript_path, {
             "type": "stage_transition",
             "task_id": self.task_id,
@@ -290,7 +290,7 @@ def lessons_block_for(config: AppConfig, db_path: str, goal: str) -> str:
     if not config.learning.enabled:
         return ""
     task_type = learning_mod.classify_task(goal)
-    lessons = codecrew_db.list_lessons(db_path, task_type=task_type, limit=5)
+    lessons = lcc_db.list_lessons(db_path, task_type=task_type, limit=5)
     if not lessons:
-        lessons = codecrew_db.list_lessons(db_path, limit=3)
+        lessons = lcc_db.list_lessons(db_path, limit=3)
     return learning_mod.render_lessons_block(lessons)

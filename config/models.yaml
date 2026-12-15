@@ -1,7 +1,7 @@
-# CodeCrewAgent — role → model assignment + resource policy + learning bounds + budgets + autonomy tiers.
+# LCC — role → model assignment + resource policy + learning bounds + budgets + autonomy tiers.
 # Model assignments are config, not code: swap freely; the orchestrator does not care which model fills each slot.
 #
-# Selection rationale (from AutoDnD/CodeHost findings, re-verify with `codecrew bakeoff` after any swap):
+# Selection rationale (from AutoDnD/CodeHost findings, re-verify with `lcc bakeoff` after any swap):
 # - glm-4.7-flash was the ONLY model that produced grounded output in AutoDnD fresh sessions;
 #   it burns reasoning budget, so worker max_tokens are set high (CodeHost finding).
 # - reviewer is a different model family from the implementer so review is not self-grading.

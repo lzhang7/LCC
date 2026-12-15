@@ -1,4 +1,4 @@
-# CodeCrewAgent — Development Plan
+# LCC — Development Plan
 
 **Status:** Phase 0–1 complete (offline-verified). Live end-to-end run is the next exit criterion.
 **Host:** Mac Studio (128 GB RAM) · **Runtime:** LM Studio (OpenAI-compatible, 127.0.0.1:1234)
@@ -8,13 +8,13 @@ otherwise does the work itself. Localhost only.
 
 ---
 
-## 1. What CodeCrewAgent is, and how it differs from CodeHost
+## 1. What LCC is, and how it differs from CodeHost
 
 CodeHost froze control flow into a fixed DAG (intake → plan → implement → test → review → fix).
-That was the right first attempt, but it made the *pipeline* the product. CodeCrewAgent makes
+That was the right first attempt, but it made the *pipeline* the product. LCC makes
 the **director's judgment** the product:
 
-| | CodeHost | CodeCrewAgent |
+| | CodeHost | LCC |
 |---|---|---|
 | Control flow | fixed state machine | director emits one JSON action per loop iteration; harness validates + executes |
 | Delegation | implicit (stage = role) | explicit `delegate` / `fan_out` actions the director chooses |

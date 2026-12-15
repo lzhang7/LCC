@@ -9,12 +9,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from codecrew import db as codecrew_db
-from codecrew.config import AppConfig, RoleConfig, BudgetPolicy, TierPolicy, LearningBounds
-from codecrew.schemas import (
+from lcc import db as lcc_db
+from lcc.config import AppConfig, RoleConfig, BudgetPolicy, TierPolicy, LearningBounds
+from lcc.schemas import (
     SchemaError, DirectorAction, WorkerResult, ReviewVerdict, parse_json_object,
 )
-from codecrew.director import DirectorLoop
+from lcc.director import DirectorLoop
 
 
 def test_config() -> AppConfig:
@@ -103,9 +103,9 @@ class TestDirectorLoop(unittest.TestCase):
         cfg = cfg or test_config()
         tmp = Path(tempfile.mkdtemp())
         db_path = tmp / "test.db"
-        codecrew_db.init_db(db_path)
+        lcc_db.init_db(db_path)
         # the director loop records stages against a real task row — create one
-        task = codecrew_db.create_task(db_path, "test goal", str(tmp), task_type="general")
+        task = lcc_db.create_task(db_path, "test goal", str(tmp), task_type="general")
         calls = []
 
         def call_model(model, system, user):

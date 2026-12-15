@@ -5,7 +5,7 @@ Three trigger classes, all local:
                     (data/events/*.json) that the service ingests. Installed via CLI.
 2. file-watch     — any process (or the user) drops a JSON event file; ingestion polls the
                     directory. Deliberately simple polling, no inotify/FSEvents dependency.
-3. scheduled sweep — launchd/cron runs `codecrew sweep`, which scans watched repos for
+3. scheduled sweep — launchd/cron runs `lcc sweep`, which scans watched repos for
                     failing tests, stale TODOs, and dirty worktrees, and emits events.
 
 Event ingestion is tier-aware: the orchestrator's autonomy tier for the repo decides
@@ -57,7 +57,7 @@ class TriggerEvent:
 # ---------------------------------------------------------------- git hook installation
 
 HOOK_BODY = """#!/bin/sh
-# Installed by CodeCrewAgent — emits a trigger event; never blocks the commit.
+# Installed by LCC — emits a trigger event; never blocks the commit.
 EVENT_DIR="{event_dir}"
 mkdir -p "$EVENT_DIR"
 {{
@@ -90,9 +90,9 @@ def install_git_hooks(repo: str | Path, event_dir: str | Path) -> list[str]:
         hook_path = git_dir / "hooks" / hook_name
         if hook_path.exists():
             existing = hook_path.read_text(encoding="utf-8", errors="replace")
-            if "CodeCrewAgent" not in existing:
+            if "LCC" not in existing:
                 # never clobber a human hook — back it up once
-                backup = hook_path.with_suffix(hook_path.suffix + ".codecrew-backup")
+                backup = hook_path.with_suffix(hook_path.suffix + ".lcc-backup")
                 if not backup.exists():
                     shutil.copy2(hook_path, backup)
         hook_path.parent.mkdir(parents=True, exist_ok=True)

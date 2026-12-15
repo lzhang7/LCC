@@ -1,7 +1,8 @@
-# CodeCrewAgent (repo: LCC)
+# LCC — Leons Code Crew
 
 > **Pivot in progress (2026-12-14):** moving toward a group-chat orchestrated multi-model
 > workspace — see [docs/pivot-plan-group-chat.md](docs/pivot-plan-group-chat.md).
+> **Renamed 2026-12-14** to **LCC — Leons Code Crew**, matching the git remote.
 
 An independent coding agent crew: a large reasoning **director** model that plans and *dynamically
 delegates* to smaller worker models over local LM Studio — with an inbox-first UI, autonomy tiers,
@@ -18,25 +19,25 @@ executes it, and feeds the result back. The director proposes; the harness dispo
 ## Quickstart
 
 ```bash
-# offline tests (no LM Studio needed) — 65 tests
+# offline tests (no LM Studio needed) — 123 tests
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 
 # run one task against the director loop (needs LM Studio at 127.0.0.1:1234)
-PYTHONPATH=src python3 -m codecrew.cli run "add a docstring to hello.py" --repo /path/to/repo
+PYTHONPATH=src python3 -m lcc.cli run "add a docstring to hello.py" --repo /path/to/repo
 
 # inbox UI on 127.0.0.1:8765
-PYTHONPATH=src python3 -m codecrew.cli serve --port 8765
+PYTHONPATH=src python3 -m lcc.cli serve --port 8765
 
 # measure model reliability before trusting a swap (the AutoDnD lesson, automated)
-PYTHONPATH=src python3 -m codecrew.cli bakeoff --models "zai-org/glm-4.7-flash,qwen/qwen4-35b-a3b" --prompts prompts.tsv
+PYTHONPATH=src python3 -m lcc.cli bakeoff --models "zai-org/glm-4.7-flash,qwen/qwen4-35b-a3b" --prompts prompts.tsv
 
 # morning digest (run via launchd/cron)
-PYTHONPATH=src python3 -m codecrew.cli digest
+PYTHONPATH=src python3 -m lcc.cli digest
 
 # trigger events: git hooks, file-watch, scheduled sweeps
-PYTHONPATH=src python3 -m codecrew.cli install-hooks --repo /path/to/repo
-PYTHONPATH=src python3 -m codecrew.cli sweep --repo /path/to/repo --emit
-PYTHONPATH=src python3 -m codecrew.cli ingest --auto-run
+PYTHONPATH=src python3 -m lcc.cli install-hooks --repo /path/to/repo
+PYTHONPATH=src python3 -m lcc.cli sweep --repo /path/to/repo --emit
+PYTHONPATH=src python3 -m lcc.cli ingest --auto-run
 ```
 
 ## The human-facing UI: an inbox, not a chat
@@ -62,7 +63,7 @@ every gate type has an autonomy tier you tune **per repo**, and trust is earned 
 | `act_on_branch` | run tasks autonomously in a per-task git worktree; human reviews/merges |
 | `act_and_merge` | additionally merge a passing branch locally (never push) |
 
-Set with `codecrew tiers --repo <path> --tier <tier>` or the Fleet view.
+Set with `lcc tiers --repo <path> --tier <tier>` or the Fleet view.
 
 ## Always-on autonomy without a resident model
 
@@ -93,8 +94,8 @@ adjudicate over coffee.
 ## Layout
 
 ```
-CodeCrewAgent/
-├── src/codecrew/          # the package
+LCC/
+├── src/lcc/          # the package
 │   ├── director.py        # the action loop (the core difference from CodeHost)
 │   ├── orchestrator.py    # queue, budgets, resource gate, worktree lifecycle, tiers
 │   ├── schemas.py         # strict action/verdict/result schemas + JSON extraction
@@ -110,16 +111,17 @@ CodeCrewAgent/
 ├── launchd/               # always-on service template
 ├── scripts/               # operational helpers (e.g. shrink-director-context.sh)
 ├── prompts/               # bakeoff prompt corpus
-└── docs/development-plan.md
+├── docs/development-plan.md
+└── docs/pivot-plan-group-chat.md  # the group-chat pivot plan (LCC)
 ```
 
 ## Status
 
 **Phase 0–2 (partial) — live-verified 2026-12-08:**
-- 54 unit tests passing offline.
+- 123 unit tests passing offline (65 original + 58 group-chat pivot tests).
 - Resource admission control live-verified: correctly blocked a worker-model dispatch under
   real swap pressure (2.2 GB used) with the numbers attached, per the zero-swap guardrail.
-- Live director smoke test passed (`codecrew smoke`): a real Qwen4 call through the real
+- Live director smoke test passed (`lcc smoke`): a real Qwen4 call through the real
   client produced a schema-validated action — and the director chose `escalate` with an
   honest reason rather than fabricating a `done` claim without repo context.
 

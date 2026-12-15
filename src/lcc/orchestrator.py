@@ -1,4 +1,4 @@
-"""Orchestrator — the service side of CodeCrewAgent.
+"""Orchestrator — the service side of LCC.
 
 Owns everything the director must NOT own:
 - the task queue (SQLite) and its lifecycle (pending → running → complete/failed/blocked)
@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from . import db as codecrew_db
+from . import db as lcc_db
 from . import learning as learning_mod
 from . import resource as resource_mod
 from . import tools as tool_layer
@@ -65,14 +65,14 @@ class Orchestrator:
         self._call_model = call_model  # (model, system, user) -> (content, tokens_used)
         self._resource_gate = resource_gate or self._default_resource_gate
         self.max_fan_out = max_fan_out
-        codecrew_db.init_db(self.db_path)
+        lcc_db.init_db(self.db_path)
         self.transcript_dir.mkdir(parents=True, exist_ok=True)
 
     # ---------------------------------------------------------------- budget governor
 
     def check_budget(self) -> tuple[bool, str]:
         """Daily token + wall-clock governor. Returns (allowed, reason). Exhausted budget blocks new tasks."""
-        usage = codecrew_db.get_usage(self.db_path, _today_utc())
+        usage = lcc_db.get_usage(self.db_path, _today_utc())
         if int(usage.get("tokens", 0)) >= self.config.budgets.daily_token_budget:
             return False, f"daily token budget exhausted ({usage['tokens']}/{self.config.budgets.daily_token_budget})"
         if float(usage.get("wall_clock_seconds", 0)) >= self.config.budgets.daily_wall_clock_seconds:
@@ -80,7 +80,7 @@ class Orchestrator:
         return True, ""
 
     def record_budget(self, tokens: int, wall_clock_seconds: float) -> None:
-        codecrew_db.record_usage(self.db_path, _today_utc(), tokens=tokens, wall_clock_seconds=wall_clock_seconds)
+        lcc_db.record_usage(self.db_path, _today_utc(), tokens=tokens, wall_clock_seconds=wall_clock_seconds)
 
     # ---------------------------------------------------------------- resource gate
 
@@ -122,11 +122,11 @@ class Orchestrator:
         repo = Path(repo_path).expanduser()
         if not repo.is_dir():
             raise OrchestratorError(f"target repo does not exist: {repo}")
-        tier = codecrew_db.get_repo_tier(self.db_path, str(repo))["tier"]
+        tier = lcc_db.get_repo_tier(self.db_path, str(repo))["tier"]
         if tier == "observe":
-            codecrew_db.add_event(self.db_path, "manual", str(repo), {"goal": goal, "note": "observe tier: logged only"})
+            lcc_db.add_event(self.db_path, "manual", str(repo), {"goal": goal, "note": "observe tier: logged only"})
             raise OrchestratorError(f"repo {repo} is in observe tier — task logged as an event, not run")
-        task = codecrew_db.create_task(
+        task = lcc_db.create_task(
             self.db_path, goal=goal, repo_path=str(repo), constraints=constraints,
             task_type=learning_mod.classify_task(goal), source=source,
         )
@@ -134,20 +134,20 @@ class Orchestrator:
 
     def run_task(self, task_id: str) -> TaskOutcome:
         """Run one task through the director loop. Serializes per task; budgets recorded after."""
-        codecrew_db.get_task(self.db_path, task_id)  # raises DatabaseError if unknown
-        codecrew_db.update_task_status(self.db_path, task_id, "running")
+        lcc_db.get_task(self.db_path, task_id)  # raises DatabaseError if unknown
+        lcc_db.update_task_status(self.db_path, task_id, "running")
         try:
             return self._run_task_inner(task_id)
         except Exception:
             # unexpected failure — never leave a task stuck in "running" forever (always-on safety)
             try:
-                codecrew_db.update_task_status(self.db_path, task_id, "failed")
+                lcc_db.update_task_status(self.db_path, task_id, "failed")
             except Exception:
                 pass  # bookkeeping failure must not mask the original error
             raise
 
     def _run_task_inner(self, task_id: str) -> TaskOutcome:
-        task = codecrew_db.get_task(self.db_path, task_id)
+        task = lcc_db.get_task(self.db_path, task_id)
         repo = Path(task["repo_path"])
         transcript_path = self.transcript_dir / f"{task_id}.jsonl"
         started = time.monotonic()
@@ -220,7 +220,7 @@ class Orchestrator:
 
     def _finalize(self, task_id: str, status: str, failure_kind: str | None, detail: str, loops: int, tokens: int) -> TaskOutcome:
         db_status = {"complete": "complete", "failed": "failed", "blocked": "blocked"}.get(status, "failed")
-        codecrew_db.update_task_status(self.db_path, task_id, db_status)
+        lcc_db.update_task_status(self.db_path, task_id, db_status)
         _append(self.transcript_dir / f"{task_id}.jsonl", "report", f"task {db_status}: {detail[:1000]}",
                 {"failure_kind": failure_kind or "", "loops": loops, "tokens": tokens})
         if self.config.learning.enabled:

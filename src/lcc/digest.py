@@ -22,7 +22,7 @@ def build_digest(db_path: str | Path, day: str | None = None, *, recent_tasks: i
     day = day or _today_utc()
     db_path = Path(db_path)
     if not db_path.exists():
-        return f"# CodeCrewAgent digest — {day}\n\nNo database yet ({db_path}). Nothing has run.\n"
+        return f"# LCC digest — {day}\n\nNo database yet ({db_path}). Nothing has run.\n"
 
     with contextlib.closing(sqlite3.connect(str(db_path))) as conn:
         conn.row_factory = sqlite3.Row
@@ -39,7 +39,7 @@ def build_digest(db_path: str | Path, day: str | None = None, *, recent_tasks: i
         usage = conn.execute("SELECT * FROM usage WHERE day = ?", (day,)).fetchone()
         tiers = conn.execute("SELECT * FROM repos ORDER BY path").fetchall()
 
-    lines = [f"# CodeCrewAgent digest — {day}", ""]
+    lines = [f"# LCC digest — {day}", ""]
 
     # --- tasks
     lines.append(f"## Tasks ({len(tasks)} recent)")

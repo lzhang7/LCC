@@ -1,4 +1,4 @@
-"""CLI — headless entry point for CodeCrewAgent.
+"""CLI — headless entry point for LCC.
 
 Commands:
   run          run one task through the director loop
@@ -6,7 +6,7 @@ Commands:
   event        drop a trigger event (git_hook | file_watch | sweep | manual)
   ingest       process pending trigger events into tasks (tier-aware)
   sweep        scan a repo for sweep-worthy signals and emit an event
-  install-hooks  install CodeCrewAgent git hooks in a repo
+  install-hooks  install LCC git hooks in a repo
   bakeoff      measure model reliability per role (the AutoDnD lesson, automated)
   digest       write today's morning digest
   lessons / recommendations / outcomes / tiers   learning-layer inspection
@@ -20,7 +20,7 @@ from pathlib import Path
 
 from .client import LMStudioClient, ClientError
 from .config import load_config, ConfigError
-from . import db as codecrew_db
+from . import db as lcc_db
 
 
 def _paths(args) -> tuple[Path, Path]:
@@ -138,25 +138,25 @@ def cmd_ingest(args) -> int:
     processed = []
 
     def handler(event):
-        rec = codecrew_db.add_event(db_path, event.kind, event.repo_path, event.payload)
-        tier = codecrew_db.get_repo_tier(db_path, event.repo_path)["tier"]
+        rec = lcc_db.add_event(db_path, event.kind, event.repo_path, event.payload)
+        tier = lcc_db.get_repo_tier(db_path, event.repo_path)["tier"]
         if tier == "observe":
-            codecrew_db.update_event_status(db_path, rec["id"], "ignored")
+            lcc_db.update_event_status(db_path, rec["id"], "ignored")
             processed.append((rec["id"], "ignored (observe tier)"))
             return
         if not event.payload.get("goal"):
-            codecrew_db.update_event_status(db_path, rec["id"], "blocked")
+            lcc_db.update_event_status(db_path, rec["id"], "blocked")
             processed.append((rec["id"], "blocked (no goal in payload)"))
             return
         try:
             task = orch.submit(event.payload["goal"], event.repo_path, event.payload.get("constraints", ""), source=f"trigger:{event.kind}")
-            codecrew_db.update_event_status(db_path, rec["id"], "queued", task["id"])
+            lcc_db.update_event_status(db_path, rec["id"], "queued", task["id"])
             processed.append((rec["id"], f"queued task {task['id']}"))
             if args.auto_run:
                 outcome = orch.run_task(task["id"])
                 processed.append((task["id"], f"task {outcome.status}"))
         except OrchestratorError as exc:
-            codecrew_db.update_event_status(db_path, rec["id"], "blocked")
+            lcc_db.update_event_status(db_path, rec["id"], "blocked")
             processed.append((rec["id"], f"blocked: {exc}"))
 
     consumed = ingest_events(args.events_dir, handler)
@@ -232,11 +232,11 @@ def _print_rows(rows: list[dict], title: str) -> int:
 
 
 def cmd_lessons(args) -> int:
-    return _print_rows(codecrew_db.list_lessons(args.db, limit=args.limit, task_type=args.task_type), "lessons")
+    return _print_rows(lcc_db.list_lessons(args.db, limit=args.limit, task_type=args.task_type), "lessons")
 
 
 def cmd_recommendations(args) -> int:
-    return _print_rows(codecrew_db.list_recommendations(args.db, status=args.status, limit=args.limit), "recommendations")
+    return _print_rows(lcc_db.list_recommendations(args.db, status=args.status, limit=args.limit), "recommendations")
 
 
 def cmd_outcomes(args) -> int:
@@ -246,15 +246,15 @@ def cmd_outcomes(args) -> int:
 
 def cmd_tiers(args) -> int:
     if args.repo and args.tier:
-        print(json.dumps(codecrew_db.set_repo_tier(args.db, args.repo, args.tier), indent=2))
+        print(json.dumps(lcc_db.set_repo_tier(args.db, args.repo, args.tier), indent=2))
         return 0
-    return _print_rows(codecrew_db.list_repo_tiers(args.db), "repo tiers")
+    return _print_rows(lcc_db.list_repo_tiers(args.db), "repo tiers")
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="codecrew", description="CodeCrewAgent — director-driven coding crew over local LM Studio")
+    p = argparse.ArgumentParser(prog="lcc", description="LCC — director-driven coding crew over local LM Studio")
     p.add_argument("--config", default=str(Path(__file__).resolve().parent.parent.parent / "config" / "models.yaml"))
-    p.add_argument("--db", default=str(Path(__file__).resolve().parent.parent.parent / "data" / "codecrew.db"))
+    p.add_argument("--db", default=str(Path(__file__).resolve().parent.parent.parent / "data" / "lcc.db"))
     p.add_argument("--transcripts", default=str(Path(__file__).resolve().parent.parent.parent / "data" / "transcripts"))
     p.add_argument("--events-dir", default=str(Path(__file__).resolve().parent.parent.parent / "data" / "events"))
     p.add_argument("--base-url", default="http://127.0.0.1:1234/v1")

@@ -1,7 +1,7 @@
 """Per-task git worktree management (§5, §11) — isolation so nothing touches the main branch.
 
-Each task gets its own worktree under <repo>/.git/codecrew-worktrees/<task_id> on a new branch
-`codecrew/<task_id>` cut from HEAD. The Flow never pushes; it produces a diff + report for review.
+Each task gets its own worktree under <repo>/.git/lcc-worktrees/<task_id> on a new branch
+`lcc/<task_id>` cut from HEAD. The Flow never pushes; it produces a diff + report for review.
 All git invocations are read-only except `create_worktree` / `remove_worktree`, which operate
 only inside the target repo's .git directory.
 """
@@ -11,8 +11,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
-WORKTREE_DIR = "codecrew-worktrees"
-BRANCH_PREFIX = "codecrew/"
+WORKTREE_DIR = "lcc-worktrees"
+BRANCH_PREFIX = "lcc/"
 
 
 class WorktreeError(RuntimeError):
@@ -46,7 +46,7 @@ def worktree_path(repo: str | Path, task_id: str) -> Path:
 
 
 def create_worktree(repo: str | Path, task_id: str, base_dir: str | Path | None = None) -> Path:
-    """Create a per-task worktree on branch codecrew/<task_id> cut from HEAD. Returns the path.
+    """Create a per-task worktree on branch lcc/<task_id> cut from HEAD. Returns the path.
 
     Raises WorktreeError with a clear message if the repo is not a git repository, the task id
     is unsafe, or the worktree already exists (never silently reused).

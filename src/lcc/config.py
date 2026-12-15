@@ -3,7 +3,7 @@
 Strict validation mirrors AutoDnD's state pattern: malformed config raises ConfigError
 instead of being silently accepted or partially applied.
 
-CodeCrewAgent additions over CodeHost:
+LCC additions over CodeHost:
 - budgets: daily token/wall-clock governor for unattended operation.
 - tiers: per-repo autonomy tiers (observe → suggest → act_on_branch → act_and_merge).
   Trust is earned gradually; the default tier is conservative.
@@ -20,7 +20,7 @@ DEFAULT_CONTEXT_LENGTH = 32768
 DEFAULT_MAX_TOKENS = 2000
 
 # Autonomy tiers, ordered from most to least autonomous. A repo's tier decides what
-# CodeCrewAgent may do without a human trigger:
+# LCC may do without a human trigger:
 #   observe          — watch and log only; never create tasks
 #   suggest          — draft candidate tasks into the inbox for human approval
 #   act_on_branch    — run tasks autonomously in a worktree; human reviews/merges
