@@ -37,11 +37,29 @@ class TestParseMentions(unittest.TestCase):
         self.assertEqual([m.name for m in r.mentions], ["Inkling-2-mini"])
 
     def test_ambiguous_prefix_flagged_not_guessed(self):
-        r = parse_mentions("@Inkling, please", PARTICIPANTS)
+        # "@Ink" is a genuine ambiguous prefix of both Inkling and Inkling-2-mini
+        r = parse_mentions("@Ink, please", PARTICIPANTS)
         self.assertEqual(r.mentions, [])
         self.assertEqual(len(r.ambiguous), 1)
         self.assertEqual(sorted(r.ambiguous[0].candidates), ["Inkling", "Inkling-2-mini"])
         self.assertFalse(r.ok())
+
+    def test_exact_name_match_wins_over_prefix(self):
+        # Regression: typing a participant's full name must resolve exactly, even
+        # when another participant's name shares that prefix (Inkling-2-mini).
+        r = parse_mentions("@Inkling, please", PARTICIPANTS)
+        self.assertEqual([m.name for m in r.mentions], ["Inkling"])
+        self.assertEqual(r.ambiguous, [])
+        self.assertTrue(r.ok())
+
+    def test_span_excludes_trailing_punctuation(self):
+        # Regression: the mention regex char class swallows trailing '.'/'-' captures;
+        # recorded spans must point at the normalized token (plus the leading '@').
+        text = "hey @Inkling-2-mini. ok"
+        r = parse_mentions(text, PARTICIPANTS)
+        self.assertEqual(len(r.mentions), 1)
+        m = r.mentions[0]
+        self.assertEqual(text[m.start:m.end], "@Inkling-2-mini")
 
     def test_literal_at_token_is_not_a_mention(self):
         r = parse_mentions("don't worry, @everything is fine", PARTICIPANTS)
@@ -112,6 +130,31 @@ class TestExtractMentionBlock(unittest.TestCase):
         with self.assertRaises(MentionError):
             extract_mention_block(text, max_fan_out=3)
 
+    def test_mid_text_block_preserves_trailing_prose(self):
+        # Regression: a block appearing mid-message used to silently drop everything
+        # after it (visible text was truncated at the first block).
+        text = "intro\n```json\n{\"mentions\": [{\"to\": \"Qwen\"}]}\n```\noutro text that matters"
+        vis, ms = extract_mention_block(text)
+        self.assertEqual([m.to for m in ms], ["Qwen"])
+        self.assertIn("intro", vis)
+        self.assertIn("outro text that matters", vis)
+
+    def test_multiple_blocks_merged(self):
+        # Regression: with two mention blocks, only the last was parsed and the first
+        # block's mentions were silently lost. All blocks must merge, cap on the total.
+        text = ("```json\n{\"mentions\": [{\"to\": \"Qwen\"}]}\n```\nmid\n"
+                "```json\n{\"mentions\": [{\"to\": \"Inkling\"}]}\n```")
+        vis, ms = extract_mention_block(text)
+        self.assertEqual(sorted(m.to for m in ms), ["Inkling", "Qwen"])
+        self.assertIn("mid", vis)
+        self.assertNotIn("```", vis)
+
+    def test_merged_fan_out_cap_applies_to_total(self):
+        text = ("```json\n{\"mentions\": [{\"to\": \"Qwen\"}]}\n```\n"
+                "```json\n{\"mentions\": [{\"to\": \"Inkling\"}, {\"to\": \"User\"}]}\n```")
+        with self.assertRaises(MentionError):
+            extract_mention_block(text, max_fan_out=2)
+
 
 class TestExtractTriageBlock(unittest.TestCase):
     def test_no_block(self):
@@ -143,6 +186,21 @@ class TestExtractTriageBlock(unittest.TestCase):
     def test_invalid_json_raises(self):
         with self.assertRaises(MentionError):
             extract_triage_block("```json\n{oops}\n```")
+
+    def test_multiple_decision_blocks_raise(self):
+        # Regression: two valid decision blocks used to silently keep only the last;
+        # ambiguous routing must be loud, never guessed.
+        text = ("```json\n{\"decision\": \"fulfill\", \"reason\": \"a\"}\n```\n"
+                "```json\n{\"decision\": \"handoff\", \"to\": \"Qwen\", \"reason\": \"b\"}\n```")
+        with self.assertRaises(MentionError):
+            extract_triage_block(text)
+
+    def test_mid_text_block_preserves_trailing_prose(self):
+        text = "intro\n```json\n{\"decision\": \"fulfill\", \"reason\": \"a\"}\n```\noutro matters"
+        vis, d = extract_triage_block(text)
+        self.assertIsNotNone(d)
+        self.assertIn("intro", vis)
+        self.assertIn("outro matters", vis)
 
 
 class TestBudgetsAndLoopBreaking(unittest.TestCase):

@@ -77,10 +77,21 @@ def parse_mentions(text: str, participants: list[dict], max_fan_out: int = 3) ->
     for m in MENTION_TOKEN_RE.finditer(text):
         raw = m.group(1)
         token = _normalize_token(raw)
-        start, end = m.start(), m.end()
         if not token:
             continue
-        candidates = [n for n, low in names if low.startswith(token)]
+        # Spans cover the normalized token (plus the leading '@'), not the raw capture:
+        # the regex char class can swallow trailing punctuation (e.g. the period in
+        # "@Inkling."), which _normalize_token strips — recorded spans must match.
+        start = m.start()
+        end = m.start() + 1 + len(token)
+        # Exact (case-insensitive) name matches win over prefix matches: typing a
+        # participant's full name must never be flagged ambiguous just because a
+        # longer name shares its prefix (e.g. "@Inkling" vs "Inkling-2-mini").
+        exact = [n for n, low in names if low == token]
+        if len(exact) == 1:
+            candidates = exact
+        else:
+            candidates = [n for n, low in names if low.startswith(token)]
         if len(candidates) == 1:
             result.mentions.append(ParsedMention(token=raw, name=candidates[0], start=start, end=end))
             seen_names.add(candidates[0])
@@ -106,28 +117,34 @@ class Mention:
     hop: int = 1
 
 
-def _extract_fenced_block(text: str) -> tuple[str, str | None]:
-    """Pull the LAST fenced ```json block out of `text`, returning (visible_text, raw_json)."""
+def _extract_fenced_blocks(text: str) -> tuple[str, list[str]]:
+    """Strip ALL fenced ```json blocks out of `text`.
+
+    Returns (visible_text, raw_json_list). `visible_text` is everything OUTSIDE the
+    blocks, so no model-authored prose is silently dropped: blocks may legitimately
+    appear mid-message (quoting, multi-block output), and truncating at the first
+    block would be silent data loss — against this module's loud-failure contract.
+    """
     blocks = list(FENCED_JSON_RE.finditer(text))
     if not blocks:
-        return text, None
-    last = blocks[-1]
-    visible = text[: last.start()].rstrip()
-    return visible, last.group(1)
-
-
-def extract_mention_block(text: str, max_fan_out: int = 3) -> tuple[str, list[Mention]]:
-    """Extract a trailing fenced JSON mention block from a model's output.
-
-    Returns (visible_text, mentions). If no block is present, returns (text, []).
-    Raises MentionError if a block is present but fails schema validation — the failure
-    is loud, never silently swallowed.
-    """
-    if not isinstance(text, str) or not text.strip():
-        raise MentionError(f"text must be a non-empty string, got {text!r}")
-    visible, raw = _extract_fenced_block(text)
-    if raw is None:
         return text, []
+    parts: list[str] = []
+    raws: list[str] = []
+    last_end = 0
+    for b in blocks:
+        parts.append(text[last_end:b.start()])
+        raws.append(b.group(1))
+        last_end = b.end()
+    parts.append(text[last_end:])
+    visible = re.sub(r"\n{3,}", "\n\n", "".join(parts)).strip()
+    return visible, raws
+
+
+def _parse_mention_block_json(raw: str) -> list[Mention]:
+    """Validate one fenced JSON block as a mention block, returning its mentions.
+
+    Raises MentionError on any schema violation — loud, never silently swallowed.
+    """
     try:
         data = json.loads(raw)
     except json.JSONDecodeError as exc:
@@ -137,8 +154,6 @@ def extract_mention_block(text: str, max_fan_out: int = 3) -> tuple[str, list[Me
     mentions_raw = data.get("mentions")
     if not isinstance(mentions_raw, list):
         raise MentionError("mention block must contain a 'mentions' array")
-    if len(mentions_raw) > max_fan_out:
-        raise MentionError(f"mention block fans out {len(mentions_raw)} mentions (cap {max_fan_out})")
     mentions: list[Mention] = []
     for i, item in enumerate(mentions_raw):
         if not isinstance(item, dict):
@@ -156,29 +171,14 @@ def extract_mention_block(text: str, max_fan_out: int = 3) -> tuple[str, list[Me
         if not isinstance(hop, int) or isinstance(hop, bool) or hop < 1:
             raise MentionError(f"mention #{i} 'hop' must be a positive int, got {hop!r}")
         mentions.append(Mention(to=to.strip(), kind=kind, context=context, hop=hop))
-    return visible, mentions
+    return mentions
 
 
-# ---------------------------------------------------------------- triage decision blocks
+def _parse_triage_block_json(raw: str) -> TriageDecision:
+    """Validate one fenced JSON block as a triage decision block.
 
-@dataclass
-class TriageDecision:
-    decision: str          # 'fulfill' | 'handoff'
-    to: str = ""           # required when decision == 'handoff'
-    reason: str = ""
-
-
-def extract_triage_block(text: str) -> tuple[str, TriageDecision | None]:
-    """Extract a trailing fenced JSON triage decision block.
-
-    Returns (visible_text, decision). If no block is present, returns (text, None).
-    Raises MentionError if a block is present but fails validation.
+    Raises MentionError on any schema violation — loud, never silently swallowed.
     """
-    if not isinstance(text, str) or not text.strip():
-        raise MentionError(f"text must be a non-empty string, got {text!r}")
-    visible, raw = _extract_fenced_block(text)
-    if raw is None:
-        return text, None
     try:
         data = json.loads(raw)
     except json.JSONDecodeError as exc:
@@ -198,7 +198,60 @@ def extract_triage_block(text: str) -> tuple[str, TriageDecision | None]:
         raise MentionError("triage block with decision 'handoff' requires a non-empty 'to'")
     if decision == "fulfill":
         to = ""
-    return visible, TriageDecision(decision=decision, to=to.strip(), reason=reason.strip())
+    return TriageDecision(decision=decision, to=to.strip(), reason=reason.strip())
+
+
+def extract_mention_block(text: str, max_fan_out: int = 3) -> tuple[str, list[Mention]]:
+    """Extract fenced JSON mention blocks from a model's output.
+
+    Returns (visible_text, mentions). If no block is present, returns (text, []).
+    Mentions from ALL fenced blocks are merged (the fan-out cap applies to the merged
+    total), and visible text is everything outside the blocks — mid-message blocks
+    no longer silently drop trailing prose. Raises MentionError if any block is present
+    but fails schema validation — the failure is loud, never silently swallowed.
+    """
+    if not isinstance(text, str) or not text.strip():
+        raise MentionError(f"text must be a non-empty string, got {text!r}")
+    visible, raws = _extract_fenced_blocks(text)
+    if not raws:
+        return text, []
+    mentions: list[Mention] = []
+    for raw in raws:
+        mentions.extend(_parse_mention_block_json(raw))
+    if len(mentions) > max_fan_out:
+        raise MentionError(f"mention fan-out {len(mentions)} exceeds cap {max_fan_out}")
+    return visible, mentions
+
+
+# ---------------------------------------------------------------- triage decision blocks
+
+@dataclass
+class TriageDecision:
+    decision: str          # 'fulfill' | 'handoff'
+    to: str = ""           # required when decision == 'handoff'
+    reason: str = ""
+
+
+def extract_triage_block(text: str) -> tuple[str, TriageDecision | None]:
+    """Extract fenced JSON triage decision blocks from a model's output.
+
+    Returns (visible_text, decision). If no block is present, returns (text, None).
+    Raises MentionError if any block is present but fails validation, or if more than
+    one block carries a valid decision (ambiguous routing is never guessed).
+    """
+    if not isinstance(text, str) or not text.strip():
+        raise MentionError(f"text must be a non-empty string, got {text!r}")
+    visible, raws = _extract_fenced_blocks(text)
+    if not raws:
+        return text, None
+    decisions: list[TriageDecision] = []
+    for raw in raws:
+        decisions.append(_parse_triage_block_json(raw))
+    if len(decisions) > 1:
+        raise MentionError(
+            f"{len(decisions)} triage decision blocks in one message; routing is ambiguous"
+        )
+    return visible, decisions[0]
 
 
 # ---------------------------------------------------------------- budgets & loop-breaking
