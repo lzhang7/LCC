@@ -1,6 +1,6 @@
 # Pivot Plan: LCC — Leons Code Crew (Group-Chat Orchestrated Multi-Model Workspace)
 
-Date: 2026-12-14 · Repo: https://github.com/lzhang7/LCC.git · Package: `lcc` · Status: proposed
+Date: 2026-12-14 · Repo: https://github.com/lzhang7/LCC.git · Package: `lcc` · Status: G0–G2 live-verified (2026-12-15); G3+ proposed
 
 > **Rename (2026-12-14):** the project is now **LCC — Leons Code Crew**, matching the git
 > remote. Directory, package (`src/lcc`), pyproject, launchd plist, and all docs use the

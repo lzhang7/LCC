@@ -1,5 +1,5 @@
 /* LCC inbox UI — vanilla JS, no build step.
-   Three views: Inbox (triage), Task (timeline), Fleet (resources + learning). */
+   Four views: Inbox (triage), Task (timeline), Fleet (resources + learning), Chat (G1/G2 group chat). */
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));

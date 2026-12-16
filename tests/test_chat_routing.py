@@ -282,7 +282,7 @@ class TestResourceGate(unittest.TestCase):
         self.assertFalse(admission["allowed"])
         # the blocked model was never called nor loaded
         self.assertEqual([c["model"] for c in fake.calls], [QWEN])
-        self.assertEqual(loader.loaded, [(QWEN, 2000)] or loader.loaded)
+        self.assertEqual(loader.loaded, [(QWEN, 2000)])
         self.assertNotIn(INKLING, [k for k, _ in loader.loaded])
 
     def test_gate_allows_loaded_model_and_loader_runs(self):
@@ -413,6 +413,48 @@ class TestRoutingApiEndpoints(unittest.TestCase):
         self.assertEqual(len(data["replies"]), 1)
         self.assertEqual(data["replies"][0]["body"], "resident reply")
         self.assertEqual(load_calls, [])  # resident model was never re-loaded
+
+    def test_gate_block_reports_honest_numbers(self):
+        """check_admission's contract: resident_models = loaded models + the requested model
+        when not loaded — never the whole catalog. Passing the catalog fabricated a ceiling
+        violation and an inflated loaded-count in the block message (audit pass 2026-12-15)."""
+        import lcc.resource as resource_mod
+        # is_loaded is derived from loaded_instances; qwen+inkling resident, flint not
+        catalog = [
+            resource_mod.ModelInfo(key=QWEN, size_bytes=37_000_000_000,
+                                  loaded_instances=[resource_mod.LoadedInstance(id="q1", engine="llama.cpp", context_length=32768)]),
+            resource_mod.ModelInfo(key=INKLING, size_bytes=17_000_000_000,
+                                  loaded_instances=[resource_mod.LoadedInstance(id="i1", engine="llama.cpp", context_length=32768)]),
+            resource_mod.ModelInfo(key="recursivesi/flint", size_bytes=24_000_000_000, loaded_instances=[]),
+        ]
+        self._res_mod.fetch_models = lambda *a, **k: catalog
+        self._res_mod.collect_memory = lambda *a, **k: resource_mod.MemorySnapshot(
+            pages_free=int(50e9 / 16384), swap_used_mb=0.0, physical_bytes=128e9)
+        lcc_db.add_participant(self.db_path, name="Flint", kind="model", model_key="recursivesi/flint")
+        self._inject_fake(FakeClient(default=("flint reply", 3)))
+        cid = self._request("GET", "/api/channels").json()[0]["id"]
+        r = self._request("POST", f"/api/channels/{cid}/messages", json={"body": "@Flint hi"})
+        self.assertEqual(r.status_code, 200)
+        data = r.json()
+        self.assertEqual(len(data["blocked"]), 1)
+        body = data["blocked"][0]["body"]
+        admission = data["blocked"][0]["meta"]["admission"]
+        # honest: the block is the loaded-count cap (3 requested > cap 2), NOT a fabricated
+        # ceiling violation (78 GB of catalog sizes is under the 120 GB ceiling)
+        self.assertIn("cap is 2", body)
+        self.assertNotIn("exceeds hard ceiling", body)
+        self.assertEqual(admission["loaded_count"], 3)
+        self.assertLess(admission["footprint_gb"], 120.0)
+
+    def test_parent_id_rejected_loudly_until_g3(self):
+        """reply-to is accepted by the request model but threading lands in G3 — until then
+        the field must be rejected loudly, never silently dropped."""
+        self._inject_fake(FakeClient())
+        cid = self._request("GET", "/api/channels").json()[0]["id"]
+        r = self._request("POST", f"/api/channels/{cid}/messages",
+                          json={"body": "hello", "parent_id": "deadbeef"})
+        self.assertEqual(r.status_code, 501)
+        self.assertIn("G3", r.json()["detail"])
 
     def test_post_bare_message_uses_responder_when_no_triage(self):
         self._inject_fake(FakeClient(default=("responder reply", 5)))

@@ -19,7 +19,7 @@ executes it, and feeds the result back. The director proposes; the harness dispo
 ## Quickstart
 
 ```bash
-# offline tests (no LM Studio needed) — 184 tests
+# offline tests (no LM Studio needed) — 186 tests
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 
 # run one task against the director loop (needs LM Studio at 127.0.0.1:1234)
@@ -40,16 +40,19 @@ PYTHONPATH=src python3 -m lcc.cli sweep --repo /path/to/repo --emit
 PYTHONPATH=src python3 -m lcc.cli ingest --auto-run
 ```
 
-## The human-facing UI: an inbox, not a chat
+## The human-facing UI: an inbox first — and now a chat
 
 The control surface is a local single-page app (FastAPI + vanilla JS, no build step) organized
-around three views:
+around four views:
 
 1. **Inbox/Triage** — the home screen. Task queue, pending approvals, trigger events, and
    learning recommendations in one place. The human's job is triage and adjudication,
    not conversation. Target: clear it in two minutes a day.
 2. **Task view** — timeline of transcript events per task (SSE-streamed live), stages, verdicts.
 3. **Fleet view** — memory headroom gauge, per-role success rates, lessons, repo autonomy tiers.
+4. **Chat** (G1/G2) — the group-chat transcript: `# general` global channel, `@`-mention fan-out
+   to named model participants, Triage routing for unmentioned messages, live SSE tail, and the
+   models/memory sidebar. The pivot makes this the primary interaction surface over time.
 
 Approval gates are first-class DB objects (`approvals` table), never an off-by-default toggle:
 every gate type has an autonomy tier you tune **per repo**, and trust is earned gradually.
@@ -131,7 +134,7 @@ LCC/
   admission allows; otherwise a visible `budget_block` message carries the real numbers.
 - UI: `@`-autocomplete in the composer (Tab/Enter/arrows), per-message metadata footers
   (tokens, latency, model, routing path), triage/budget styling; `GET/POST /api/participants`.
-- 184 offline tests (21 new routing tests + endpoint tests); live-verified: `@Qwen` mention
+- 186 offline tests (25 new routing tests in tests/test_chat_routing.py); live-verified: `@Qwen` mention
   produced a real Qwen reply; a bare message got a visible Triage `fulfill` decision and an
   answer; `@Flint` under real memory pressure was honestly blocked with the numbers attached.
 

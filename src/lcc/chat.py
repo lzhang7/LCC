@@ -1,9 +1,13 @@
-"""Global chat core (group-chat pivot G1) — the transcript IS the database.
+"""Global chat core (group-chat pivot G1/G2) — the transcript IS the database.
 
-Single-model, no mentions yet: a human message is persisted to the channel
-transcript, the default responder model is called through the LM Studio client,
-and the reply is persisted as a model message. Everything is durable and
-addressable — nothing is ephemeral that the user might want to reply to or audit.
+G1: a human message is persisted to the channel transcript, the default responder
+model is called through the LM Studio client, and the reply is persisted as a
+model message. G2 adds routing (`dispatch_message`): @-mentions fan out one
+dispatch per mentioned participant, concurrently and behind the resource gate;
+unmentioned messages go to the Triage participant (fulfill-or-handoff), or to
+the G1 single-responder path when no Triage is designated. Everything is durable
+and addressable — nothing is ephemeral that the user might want to reply to or
+audit, and every failure is a visible transcript message, never a silent drop.
 
 The client is injectable so the whole flow is testable offline (a fake client
 with the same call signature), which is what the unit tests do.
@@ -117,8 +121,8 @@ def post_user_message(db_path: str | Path, channel_id: str, text: str, *,
     participant = ensure_participant(db_path, model_key)
     author_name = participant["name"]
 
-    user_msg = pre_persisted_user_msg or lcc_db.add_message(
-        db_path, channel_id, author="User", kind="user", body=text.strip())
+    user_msg = (pre_persisted_user_msg if pre_persisted_user_msg is not None
+                else lcc_db.add_message(db_path, channel_id, author="User", kind="user", body=text.strip()))
 
     messages = lcc_db.recent_messages(db_path, channel_id, limit=history_limit)
     context = format_transcript(messages, max_messages=history_limit)

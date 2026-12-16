@@ -1,9 +1,10 @@
 """Web app — the inbox-first control surface (LCC UI).
 
-Three views, one page, no build step (the pattern that has worked in every prior project):
+Four views, one page, no build step (the pattern that has worked in every prior project):
 - Inbox/Triage: task queue + pending approvals + trigger events — the human's decision surface.
 - Task view: timeline of transcript events for one task (SSE-streamed live).
 - Fleet view: resource headroom, per-role success rates, lessons, recommendations.
+- Chat (G1/G2): the group-chat transcript — @-mention fan-out, Triage routing, SSE tail.
 
 Served on 127.0.0.1 only. Nothing leaves the machine.
 """
@@ -266,6 +267,11 @@ def create_app(config: AppConfig, db_path: str | Path, transcript_dir: str | Pat
         None = cannot assess (LM Studio unreachable) — the dispatch is then attempted and
         any failure surfaces as a visible error message. {"allowed": False, ...} = admission
         denied; the numbers ride along in the visible budget_block message.
+
+        check_admission's contract (same as the orchestrator's gate): resident_models must be
+        the LOADED models plus the requested model when it is not yet loaded — never the whole
+        catalog. Passing the catalog would count every downloadably-available model as resident
+        and fabricate ceiling/loaded-count numbers in the block message.
         """
         try:
             models = resource_mod.fetch_models(_base_url())
@@ -273,13 +279,19 @@ def create_app(config: AppConfig, db_path: str | Path, transcript_dir: str | Pat
             return None
         if any(m.key == model_key and m.is_loaded for m in models):
             return {"allowed": True, "reasons": ["already loaded"]}
+        resident = [m for m in models if m.is_loaded]
+        target = next((m for m in models if m.key == model_key), None)
+        if target is not None and not target.is_loaded:
+            # the requested model's catalog size + KV must count toward the ceiling
+            resident.append(resource_mod.ModelInfo(key=model_key, size_bytes=target.size_bytes,
+                                                  loaded_instances=[]))
         try:
             snap = resource_mod.collect_memory()
         except Exception:
             return None
         decision = resource_mod.check_admission(
             snapshot=snap,
-            resident_models=models,
+            resident_models=resident,
             requested_model=model_key,
             context_length=_default_context_length(model_key),
             ceiling_gb=config.resource.hard_memory_ceiling_gb,
@@ -365,6 +377,12 @@ def create_app(config: AppConfig, db_path: str | Path, transcript_dir: str | Pat
             channel = lcc_db.get_channel(db_path, channel_id)
         except lcc_db.DatabaseError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        if req.parent_id:
+            # Honesty over silence: reply-to is accepted by the request model but threading
+            # (indentation, fork, merge-back) lands in Phase G3. Until then, reject loudly
+            # rather than dropping the field.
+            raise HTTPException(status_code=501,
+                                detail="reply-to (parent_id) arrives with Phase G3 threads — not supported yet")
         try:
             # G2 routing: @-mentions fan out concurrently through the resource gate;
             # unmentioned messages go to Triage when designated, else the G1 responder.
