@@ -19,7 +19,7 @@ executes it, and feeds the result back. The director proposes; the harness dispo
 ## Quickstart
 
 ```bash
-# offline tests (no LM Studio needed) — 186 tests
+# offline tests (no LM Studio needed) — 207 tests
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 
 # run one task against the director loop (needs LM Studio at 127.0.0.1:1234)
@@ -122,6 +122,29 @@ LCC/
 
 ## Status
 
+**Phase G3 — Channels (2026-12-15) — live-verified:**
+- Channel-aware routing: each channel's `default_responder` decides what an unmentioned
+  message does — `triage` (G2 behavior), `none` (recorded, nothing dispatches), or a named
+  participant/model key (direct gated dispatch, `via=channel_responder`).
+- Member scoping: channels with non-empty `members` scope mention fan-out and Triage
+  handoffs — a dispatch target outside the member set is a visible error, never dispatched
+  (empty members = unrestricted, the global channel's semantics).
+- Reply threading is real: `parent_id` persists as `parent_message_id` (same channel only,
+  loud 400 otherwise); the UI indents reply chains (capped at 4 visual levels — deeper
+  structure is by channel, per the pivot plan).
+- Thread lifecycle: `POST /api/channels/{id}/fork` (child thread seeded with a message),
+  `POST /api/channels/{id}/merge` (human-authored merge-back summary lands in the parent
+  channel, marker in the child), `PATCH /api/channels/{id}` (members / default_responder /
+  mention_policy — validated at write time), `DELETE /api/channels/{id}` (global protected;
+  a parent with thread children is refused, not silently cascaded).
+- UI: channel create/delete in the sidebar, per-message reply + fork-thread actions,
+  merge-back button on thread channels, reply bar above the composer.
+- 207 offline tests (21 new G3 tests in tests/test_channels_g3.py); live-verified: a 1:1
+  user↔model DM and a model↔model channel both completed with real Qwen replies, member
+  scoping blocked a non-member mention without loading anything, reply threading round-tripped,
+  fork→merge-back propagated a summary to the parent, and the global channel kept routing
+  Triage unaffected throughout.
+
 **Phase G2 — @mentions + Triage (2026-12-15) — live-verified:**
 - Mention routing (`chat.dispatch_message`): `@Participant` tokens fan out one dispatch per
   mentioned model participant, run concurrently, each gated by the resource admission check;
@@ -157,9 +180,10 @@ LCC/
   client produced a schema-validated action — and the director chose `escalate` with an
   honest reason rather than fabricating a `done` claim without repo context.
 
-Next per the pivot plan: **Phase G3 — channels (1:1 dm and model↔model group chats)** with
-the channel-creation UI, per-channel `default_responder` and `mention_policy`, and
-merge-back-by-summary; then G4 (agent-to-agent mentions) and the full end-to-end task run
+Next per the pivot plan: **Phase G4 — agent-to-agent mentions** (structured mention blocks
+stripped from visible output and rendered as chat messages, hop budgets + echo-loop breaking,
+per-channel `mention_policy` enforcement — the column is stored since G3, enforced in G4),
+then G5 (re-attach the crew) and the full end-to-end task run
 (needs worker-model headroom — see `scripts/shrink-director-context.sh`).
 Per the lessons of all four prior projects, **live runs are phase exit criteria, not deferred
 milestones**.

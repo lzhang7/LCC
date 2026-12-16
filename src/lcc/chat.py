@@ -1,16 +1,30 @@
-"""Global chat core (group-chat pivot G1/G2) — the transcript IS the database.
+"""Global chat core (group-chat pivot G1/G2/G3) — the transcript IS the database.
 
 G1: a human message is persisted to the channel transcript, the default responder
 model is called through the LM Studio client, and the reply is persisted as a
 model message. G2 adds routing (`dispatch_message`): @-mentions fan out one
 dispatch per mentioned participant, concurrently and behind the resource gate;
 unmentioned messages go to the Triage participant (fulfill-or-handoff), or to
-the G1 single-responder path when no Triage is designated. Everything is durable
-and addressable — nothing is ephemeral that the user might want to reply to or
-audit, and every failure is a visible transcript message, never a silent drop.
+the G1 single-responder path when no Triage is designated. G3 adds channel-aware
+routing: the channel's `default_responder` decides what an unmentioned message
+does (`triage` = G2 behavior, `none` = record only, or a named model
+participant = direct gated dispatch); channels with non-empty `members` scope
+mention fan-out and triage handoffs to members (empty members = unrestricted,
+same semantics as the global channel); `parent_id` gives reply-to real threading
+(persisted as `parent_message_id`, validated to live in the same channel).
+Everything is durable and addressable — nothing is ephemeral that the user might
+want to reply to or audit, and every failure is a visible transcript message,
+never a silent drop.
 
 The client is injectable so the whole flow is testable offline (a fake client
 with the same call signature), which is what the unit tests do.
+
+Safety decision (documented, audit pass 2026-12-15): the resource gate is
+fail-open — when LM Studio cannot be reached the gate returns None ("cannot
+assess"), the dispatch is attempted, and any failure surfaces as a visible error
+message. The gate never fabricates a block it cannot honestly justify; it only
+denies when `check_admission` says no, and the numbers ride along in the visible
+budget_block message.
 """
 from __future__ import annotations
 
@@ -169,8 +183,10 @@ class DispatchResult:
     """Aggregate outcome of routing one human message.
 
     mode is "mentions" (human @-mentions fanned out), "triage" (no mentions, Triage
-    decided), or "responder" (no mentions, no Triage designated — G1 single-model path).
-    Every failure is a durable, visible transcript message — never a silent drop.
+    decided), "responder" (no mentions — G1 single-model fallback or the channel's
+    named default responder), or "none" (the channel's default_responder is explicitly
+    "none": the message is recorded, nothing dispatches). Every failure is a durable,
+    visible transcript message — never a silent drop.
     """
     user_message: dict
     mode: str = "responder"
@@ -246,6 +262,36 @@ def _resolve_target(participants: list[dict], name: str) -> dict | None:
     return None
 
 
+def _channel_members(channel: dict) -> set[str] | None:
+    """Member names that scope dispatch targets in this channel.
+
+    Returns None when the channel is unrestricted (empty members — the global
+    channel's semantics): any registered participant may be dispatched to.
+    """
+    members = {m.strip() for m in (channel.get("members") or []) if isinstance(m, str) and m.strip()}
+    return members or None
+
+
+def _resolve_responder(participants: list[dict], value: str) -> tuple[dict | None, str | None]:
+    """Resolve a channel `default_responder` value to a participant.
+
+    Matches case-insensitively on participant name first, then on model_key.
+    Returns (participant, error_message); exactly one of the two is None.
+    """
+    v = value.strip().lower()
+    by_name = [p for p in participants if (p.get("name") or "").lower() == v]
+    if len(by_name) == 1:
+        return by_name[0], None
+    if len(by_name) > 1:
+        return None, f"channel default responder {value!r} is ambiguous: {[p['name'] for p in by_name]}"
+    by_key = [p for p in participants if (p.get("model_key") or "").lower() == v]
+    if len(by_key) == 1:
+        return by_key[0], None
+    if len(by_key) > 1:
+        return None, f"channel default responder {value!r} is ambiguous across model keys"
+    return None, f"channel default responder {value!r} does not match any participant"
+
+
 def _dispatch_one(db_path: Path, channel_id: str, client: Any, participant: dict,
                   text: str, history_limit: int, max_tokens: int,
                   gate: GateFn | None, loader: LoaderFn | None,
@@ -305,30 +351,40 @@ def dispatch_message(db_path: str | Path, channel_id: str, text: str, *,
                      max_fan_out: int = 3, max_hops: int = 4,
                      gate: GateFn | None = None, loader: LoaderFn | None = None,
                      max_tokens: int = 2000, system_prompt: str | None = None,
-                     history_limit: int = 20, timeout: float | None = None) -> DispatchResult:
+                     history_limit: int = 20, timeout: float | None = None,
+                     parent_id: str | None = None) -> DispatchResult:
     """Route a human message through the G2 rules (pivot plan §2.4–2.5).
 
     - @-mentions → one dispatch per mentioned model participant, run concurrently,
       each gated by the resource admission check (a mention to an unloaded model loads
       it only if admission allows; otherwise a visible budget_block message with numbers).
     - ambiguous / over-cap mentions → a visible error message; routing is never guessed.
-    - no mentions → Triage (the participant with role='triage') emits a decision block:
-      fulfill → its answer is persisted; handoff → a visible triage_decision message plus
-      the target's reply at hop 1; an invalid/missing block → a visible error message.
-    - no mentions and no Triage designated → the G1 single-responder path.
+    - no mentions → the channel's `default_responder` (G3): "none" records the message
+      only; "triage" routes through the Triage participant (fulfill-or-handoff);
+      a named participant/model key receives a direct gated dispatch. When the value
+      is "triage" and no Triage is designated, the G1 single-responder fallback applies.
+    - channels with non-empty `members` scope mention fan-out and triage handoffs:
+      a dispatch target outside the member set is a visible error, never a silent drop.
+    - `parent_id` threads the user message under a reply target in the same channel.
 
     The user message is persisted BEFORE any dispatch so a crash leaves an honest record.
     """
     if not isinstance(text, str) or not text.strip():
         raise ChatError(f"message must be a non-empty string, got {text!r}")
     db_path = Path(db_path)
-    lcc_db.get_channel(db_path, channel_id)  # raises if the channel does not exist
+    channel = lcc_db.get_channel(db_path, channel_id)  # raises if the channel does not exist
     if client is None:
         client = LMStudioClient(timeout=timeout) if timeout else LMStudioClient()
 
-    user_msg = lcc_db.add_message(db_path, channel_id, author="User", kind="user", body=text.strip())
+    try:
+        # G3 threading: reply-to is a real, validated parent_message_id (same channel only).
+        user_msg = lcc_db.add_message(db_path, channel_id, author="User", kind="user",
+                                      body=text.strip(), parent_message_id=parent_id)
+    except lcc_db.DatabaseError as exc:
+        raise ChatError(str(exc)) from exc
     participants = lcc_db.list_participants(db_path)
     parse = mentions_mod.parse_mentions(text, participants, max_fan_out=max_fan_out)
+    members = _channel_members(channel)
 
     # --- fan-out cap / ambiguity: loud, never guessed -------------------------
     if parse.fan_out_error:
@@ -343,27 +399,51 @@ def dispatch_message(db_path: str | Path, channel_id: str, text: str, *,
                                            meta={"ambiguous": [a.candidates for a in parse.ambiguous]}))
         return result
 
-    # --- no mentions → Triage, else the G1 single-responder path -------------
+    # --- no mentions → the channel's default_responder (G3) ------------------
     if not parse.mentions:
-        triage = next((p for p in participants if p.get("role") == "triage"), None)
-        if triage is None:
-            if not isinstance(fallback_model, str) or not fallback_model.strip():
-                raise ChatError("no @-mentions and no Triage participant designated, and no fallback_model given")
-            cr = post_user_message(db_path, channel_id, text, client=client, model_key=fallback_model,
-                                   max_tokens=max_tokens, system_prompt=system_prompt,
-                                   history_limit=history_limit, timeout=timeout,
-                                   pre_persisted_user_msg=user_msg)
-            out = DispatchResult(user_message=user_msg, mode="responder")
-            if cr.error is not None:
-                if cr.model_message is not None:
-                    out.errors.append(cr.model_message)
-            elif cr.model_message is not None:
-                out.replies.append(cr.model_message)
-            return out
-        return _dispatch_triage(db_path, channel_id, text, client=client, triage=triage,
-                                user_msg=user_msg, participants=participants,
-                                history_limit=history_limit, max_tokens=max_tokens,
-                                max_hops=max_hops, gate=gate, loader=loader)
+        dr = str(channel.get("default_responder") or "triage").strip()
+        if dr.lower() == "none":
+            # Explicitly configured silence: the message is recorded, nothing dispatches.
+            return DispatchResult(user_message=user_msg, mode="none")
+        if dr.lower() == "triage":
+            triage = next((p for p in participants if p.get("role") == "triage"), None)
+            if triage is None:
+                if not isinstance(fallback_model, str) or not fallback_model.strip():
+                    raise ChatError("no @-mentions and no Triage participant designated, and no fallback_model given")
+                cr = post_user_message(db_path, channel_id, text, client=client, model_key=fallback_model,
+                                       max_tokens=max_tokens, system_prompt=system_prompt,
+                                       history_limit=history_limit, timeout=timeout,
+                                       pre_persisted_user_msg=user_msg)
+                out = DispatchResult(user_message=user_msg, mode="responder")
+                if cr.error is not None:
+                    if cr.model_message is not None:
+                        out.errors.append(cr.model_message)
+                elif cr.model_message is not None:
+                    out.replies.append(cr.model_message)
+                return out
+            return _dispatch_triage(db_path, channel_id, text, client=client, triage=triage,
+                                    user_msg=user_msg, participants=participants,
+                                    history_limit=history_limit, max_tokens=max_tokens,
+                                    max_hops=max_hops, gate=gate, loader=loader,
+                                    members=members, channel=channel)
+        # Named default responder: a direct gated dispatch, no Triage in the loop.
+        target, err = _resolve_responder(participants, dr)
+        if target is None:
+            result = DispatchResult(user_message=user_msg, mode="responder")
+            result.errors.append(_persist_error(db_path, channel_id, err,
+                                               meta={"default_responder": dr}))
+            return result
+        msg = _dispatch_one(db_path, channel_id, client, target, text.strip(),
+                            history_limit, max_tokens, gate, loader, 0,
+                            "channel_responder", {"channel_default_responder": dr})
+        result = DispatchResult(user_message=user_msg, mode="responder")
+        if msg["kind"] == "model":
+            result.replies.append(msg)
+        elif msg["kind"] == "budget_block":
+            result.blocked.append(msg)
+        else:
+            result.errors.append(msg)
+        return result
 
     # --- mention fan-out ---------------------------------------------------
     result = DispatchResult(user_message=user_msg, mode="mentions")
@@ -378,6 +458,13 @@ def dispatch_message(db_path: str | Path, channel_id: str, text: str, *,
         if participant is None:  # parse only matches registered names; defensive
             result.errors.append(_persist_error(db_path, channel_id, f"participant {pm.name!r} vanished before dispatch",
                                                meta={"mention": pm.name}))
+            continue
+        if members is not None and participant["name"] not in members:
+            # G3 member scoping: a mention of a non-member is a visible error, never dispatched.
+            result.errors.append(_persist_error(
+                db_path, channel_id,
+                f"@{participant['name']} is not a member of #{channel['name']} — mention not dispatched",
+                meta={"mention": pm.name, "not_member": True}))
             continue
         targets.append((participant, pm))
 
@@ -406,7 +493,9 @@ def dispatch_message(db_path: str | Path, channel_id: str, text: str, *,
 def _dispatch_triage(db_path: Path, channel_id: str, text: str, *, client: Any,
                      triage: dict, user_msg: dict, participants: list[dict], history_limit: int,
                      max_tokens: int, max_hops: int,
-                     gate: GateFn | None, loader: LoaderFn | None) -> DispatchResult:
+                     gate: GateFn | None, loader: LoaderFn | None,
+                     members: set[str] | None = None,
+                     channel: dict | None = None) -> DispatchResult:
     """Route an unmentioned message through the Triage participant (pivot plan §2.5)."""
     result = DispatchResult(user_message=user_msg, mode="triage")
     messages = lcc_db.recent_messages(db_path, channel_id, limit=history_limit)
@@ -488,6 +577,14 @@ def _dispatch_triage(db_path: Path, channel_id: str, text: str, *, client: Any,
     if target is None:  # defensive; resolve_triage_handoff already validated
         result.errors.append(_persist_error(db_path, channel_id, f"handoff target {target_name!r} not found",
                                            meta={"to": decision.to}))
+        return result
+    if members is not None and target_name not in members:
+        # G3 member scoping: Triage may not hand off outside the channel's member set.
+        chan_name = (channel or {}).get("name", channel_id)
+        result.errors.append(_persist_error(
+            db_path, channel_id,
+            f"Triage handoff target {target_name!r} is not a member of #{chan_name} — not dispatched",
+            meta={"to": target_name, "not_member": True}))
         return result
     try:
         mentions_mod.check_hop_budget(mentions_mod.Mention(to=target_name, kind="handoff", hop=1), max_hops)

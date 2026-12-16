@@ -4,7 +4,9 @@ Four views, one page, no build step (the pattern that has worked in every prior 
 - Inbox/Triage: task queue + pending approvals + trigger events — the human's decision surface.
 - Task view: timeline of transcript events for one task (SSE-streamed live).
 - Fleet view: resource headroom, per-role success rates, lessons, recommendations.
-- Chat (G1/G2): the group-chat transcript — @-mention fan-out, Triage routing, SSE tail.
+- Chat (G1/G2/G3): the group-chat transcript — @-mention fan-out, Triage routing,
+  channel-aware routing (per-channel default responder + member scoping), reply
+  threading, thread fork / merge-back, SSE tail.
 
 Served on 127.0.0.1 only. Nothing leaves the machine.
 """
@@ -49,6 +51,22 @@ class ChannelCreateRequest(BaseModel):
     name: str
     kind: str = "group"
     members: list[str] = []
+
+
+class ChannelUpdateRequest(BaseModel):
+    name: str | None = None
+    members: list[str] | None = None
+    default_responder: str | None = None   # "none" | "triage" | participant name | model key
+    mention_policy: str | None = None      # allow | deny | quiet-hours (enforced in G4)
+
+
+class ForkRequest(BaseModel):
+    name: str | None = None
+    seed_message_id: str | None = None
+
+
+class MergeRequest(BaseModel):
+    body: str
 
 
 class MessageCreateRequest(BaseModel):
@@ -338,6 +356,91 @@ def create_app(config: AppConfig, db_path: str | Path, transcript_dir: str | Pat
         except lcc_db.DatabaseError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+    @app.patch("/api/channels/{channel_id}")
+    def patch_channel(channel_id: str, req: ChannelUpdateRequest) -> dict:
+        """Edit a channel's mutable fields (G3 member management / routing policy)."""
+        try:
+            lcc_db.get_channel(db_path, channel_id)  # 404 when unknown
+        except lcc_db.DatabaseError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        fields: dict[str, Any] = {}
+        if req.name is not None:
+            fields["name"] = req.name
+        if req.members is not None:
+            fields["members"] = req.members
+        if req.mention_policy is not None:
+            fields["mention_policy"] = req.mention_policy
+        if req.default_responder is not None:
+            dr = req.default_responder.strip()
+            if dr.lower() not in ("none", "triage"):
+                # A named responder must resolve to exactly one registered participant
+                # (by name or model key) — validated here so bad config is rejected
+                # loudly at write time, not discovered at dispatch time.
+                parts = lcc_db.list_participants(db_path)
+                matches = [p for p in parts
+                           if (p.get("name") or "").lower() == dr.lower()
+                           or (p.get("model_key") or "").lower() == dr.lower()]
+                if len(matches) != 1:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"default_responder {req.default_responder!r} is not 'none', 'triage', "
+                               f"or exactly one registered participant")
+            fields["default_responder"] = dr
+        try:
+            return lcc_db.update_channel(db_path, channel_id, **fields)
+        except lcc_db.DatabaseError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.delete("/api/channels/{channel_id}")
+    def delete_channel_ep(channel_id: str) -> dict:
+        try:
+            lcc_db.delete_channel(db_path, channel_id)
+        except lcc_db.DatabaseError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, "deleted": channel_id}
+
+    @app.post("/api/channels/{channel_id}/fork")
+    def fork_channel_ep(channel_id: str, req: ForkRequest) -> dict:
+        """Fork a child thread channel seeded with a message (pivot plan §2.7)."""
+        try:
+            return lcc_db.fork_channel(db_path, channel_id, name=req.name,
+                                       seed_message_id=req.seed_message_id)
+        except lcc_db.DatabaseError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/channels/{channel_id}/merge")
+    def merge_channel_ep(channel_id: str, req: MergeRequest) -> dict:
+        """Manual merge-back: post the human-authored summary into the parent channel.
+
+        Only thread channels (parent_channel_id set) can be merged back — the human
+        decides what propagates (pivot plan §2.7). A system marker lands in the child
+        channel so the merge is auditable from both sides.
+        """
+        try:
+            channel = lcc_db.get_channel(db_path, channel_id)
+        except lcc_db.DatabaseError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        parent_id = channel.get("parent_channel_id")
+        if not parent_id:
+            raise HTTPException(status_code=400,
+                                detail=f"channel {channel_id!r} is not a thread — only thread channels merge back")
+        summary = (req.body or "").strip()
+        if not summary:
+            raise HTTPException(status_code=400, detail="merge summary must be non-empty")
+        try:
+            parent = lcc_db.get_channel(db_path, parent_id)
+            parent_msg = lcc_db.add_message(
+                db_path, parent_id, author="User", kind="system", body=summary,
+                meta={"merged_from": channel_id, "merged_from_name": channel["name"]})
+            marker = lcc_db.add_message(
+                db_path, channel_id, author="User", kind="system",
+                body=f"merged back to #{parent['name']}",
+                meta={"merged_to": parent_id})
+        except lcc_db.DatabaseError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, "parent_channel": parent_id, "parent_message": parent_msg,
+                "marker": marker}
+
     @app.get("/api/channels/{channel_id}/messages")
     def list_channel_messages(channel_id: str, after: str | None = None, limit: int = 200) -> list[dict]:
         try:
@@ -377,22 +480,20 @@ def create_app(config: AppConfig, db_path: str | Path, transcript_dir: str | Pat
             channel = lcc_db.get_channel(db_path, channel_id)
         except lcc_db.DatabaseError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        if req.parent_id:
-            # Honesty over silence: reply-to is accepted by the request model but threading
-            # (indentation, fork, merge-back) lands in Phase G3. Until then, reject loudly
-            # rather than dropping the field.
-            raise HTTPException(status_code=501,
-                                detail="reply-to (parent_id) arrives with Phase G3 threads — not supported yet")
         try:
-            # G2 routing: @-mentions fan out concurrently through the resource gate;
-            # unmentioned messages go to Triage when designated, else the G1 responder.
+            # G2/G3 routing: @-mentions fan out concurrently through the resource gate;
+            # unmentioned messages follow the channel's default_responder (triage | none |
+            # named participant). parent_id threads the message under a reply target.
             result = chat_mod.dispatch_message(
                 db_path, channel_id, req.body,
                 fallback_model=_chat_model(req.model),
                 gate=_admission_gate,
                 loader=_load_gate,
+                parent_id=req.parent_id,
             )
         except chat_mod.ChatError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except lcc_db.DatabaseError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"{type(exc).__name__}: {exc}") from exc

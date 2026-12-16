@@ -1,6 +1,6 @@
 # Pivot Plan: LCC — Leons Code Crew (Group-Chat Orchestrated Multi-Model Workspace)
 
-Date: 2026-12-14 · Repo: https://github.com/lzhang7/LCC.git · Package: `lcc` · Status: G0–G2 live-verified (2026-12-15); G3+ proposed
+Date: 2026-12-14 · Repo: https://github.com/lzhang7/LCC.git · Package: `lcc` · Status: G0–G3 live-verified (2026-12-15); G4+ proposed
 
 > **Rename (2026-12-14):** the project is now **LCC — Leons Code Crew**, matching the git
 > remote. Directory, package (`src/lcc`), pyproject, launchd plist, and all docs use the
@@ -261,10 +261,13 @@ the markdown that Qwen just produced` produces both model replies in one round; 
 message is answered by Triage with a visible decision (fulfill or handoff); a mention to
 an unloaded model under swap pressure is honestly blocked with numbers.*
 
-**Phase G3 — Channels (1:1 and group).**
+**Phase G3 — Channels (1:1 and group) (2026-12-15) — live-verified.**
 Channel creation UI (dm/group/thread), member management, per-channel `default_responder`,
-per-channel `mention_policy`, merge-back-by-summary. *Exit: live run — create a 1:1 user↔model
-chat and a model↔model chat; both complete; parent channel unaffected.*
+per-channel `mention_policy` (stored + editable; agent-mention enforcement lands in G4),
+merge-back-by-summary. *Exit: live run — create a 1:1 user↔model chat and a model↔model
+chat; both complete; parent channel unaffected.* ✅ all met 2026-12-15 (207 offline tests;
+live: both channel kinds completed with real model replies, member scoping blocked a
+non-member mention, threading + fork/merge-back round-tripped, global channel unaffected).
 
 **Phase G4 — Agent-to-agent mentions.**
 Structured mention blocks stripped from visible output, rendered as chat messages, hop

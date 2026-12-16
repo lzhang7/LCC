@@ -446,15 +446,21 @@ class TestRoutingApiEndpoints(unittest.TestCase):
         self.assertEqual(admission["loaded_count"], 3)
         self.assertLess(admission["footprint_gb"], 120.0)
 
-    def test_parent_id_rejected_loudly_until_g3(self):
-        """reply-to is accepted by the request model but threading lands in G3 — until then
-        the field must be rejected loudly, never silently dropped."""
+    def test_parent_id_threads_in_g3(self):
+        """G3: reply-to is real threading — a same-channel parent persists as
+        parent_message_id; a missing/foreign parent is a loud 400, never dropped."""
         self._inject_fake(FakeClient())
         cid = self._request("GET", "/api/channels").json()[0]["id"]
-        r = self._request("POST", f"/api/channels/{cid}/messages",
-                          json={"body": "hello", "parent_id": "deadbeef"})
-        self.assertEqual(r.status_code, 501)
-        self.assertIn("G3", r.json()["detail"])
+        r1 = self._request("POST", f"/api/channels/{cid}/messages", json={"body": "hello"})
+        self.assertEqual(r1.status_code, 200)
+        root_id = r1.json()["user_message"]["id"]
+        r2 = self._request("POST", f"/api/channels/{cid}/messages",
+                          json={"body": "reply", "parent_id": root_id})
+        self.assertEqual(r2.status_code, 200, r2.text)
+        self.assertEqual(r2.json()["user_message"]["parent_message_id"], root_id)
+        r3 = self._request("POST", f"/api/channels/{cid}/messages",
+                          json={"body": "reply", "parent_id": "deadbeef"})
+        self.assertEqual(r3.status_code, 400)
 
     def test_post_bare_message_uses_responder_when_no_triage(self):
         self._inject_fake(FakeClient(default=("responder reply", 5)))

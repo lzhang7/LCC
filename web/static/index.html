@@ -79,19 +79,35 @@
       </div>
     </div>
   </section>
-  <!-- ============ GLOBAL CHAT (G1/G2) ============ -->
+  <!-- ============ GLOBAL CHAT (G1/G2/G3) ============ -->
   <section id="view-chat" class="view">
     <div class="chat-layout">
       <aside class="chat-sidebar">
         <h2>Channels</h2>
         <ul id="chat-channel-list" class="chat-channel-list"></ul>
+        <form id="chat-channel-form" class="chat-channel-form">
+          <input id="chat-new-channel-name" placeholder="new channel name" autocomplete="off">
+          <select id="chat-new-channel-kind">
+            <option value="dm">dm</option>
+            <option value="group">group</option>
+          </select>
+          <input id="chat-new-channel-members" placeholder="members (comma-separated names)" autocomplete="off">
+          <button type="submit">+ channel</button>
+        </form>
         <h2>Models</h2>
         <div id="chat-models" class="meta"></div>
         <div id="chat-memory" class="meta"></div>
       </aside>
       <div class="chat-main">
-        <div id="chat-channel-title" class="chat-title"># general</div>
+        <div class="chat-title-row">
+          <div id="chat-channel-title" class="chat-title"># general</div>
+          <button id="chat-merge-back" class="hidden" title="post a summary to the parent channel">merge back</button>
+        </div>
         <div id="chat-transcript" class="chat-transcript"></div>
+        <div id="chat-reply-bar" class="chat-reply-bar hidden">
+          <span>replying to <code id="chat-reply-to"></code></span>
+          <button id="chat-reply-cancel" type="button">cancel reply</button>
+        </div>
         <form id="chat-form" class="chat-form">
           <div class="chat-composer">
             <input id="chat-input" placeholder="Message # general — @mention participants, or send for Triage…" required autocomplete="off">

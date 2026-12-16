@@ -691,6 +691,16 @@ def delete_channel(path: str | Path, channel_id: str) -> None:
     channel = get_channel(path, channel_id)
     if channel["kind"] == "global":
         raise DatabaseError("the global channel cannot be deleted")
+    # Threads point at their parent by id; deleting a parent would leave dangling
+    # provenance. Require the human to delete (or reparent) the children first —
+    # loud, never a silent cascade of data loss.
+    children = [c for c in list_channels(path) if c.get("parent_channel_id") == channel_id]
+    if children:
+        names = ", ".join(f"#{c['name']}" for c in children)
+        raise DatabaseError(
+            f"channel {channel_id!r} has {len(children)} thread channel(s) ({names}); "
+            "delete or reparent them before deleting the parent"
+        )
     with _connect(path) as conn:
         conn.execute("DELETE FROM messages WHERE channel_id = ?", (channel_id,))
         conn.execute("DELETE FROM channels WHERE id = ?", (channel_id,))
